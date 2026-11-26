@@ -1107,7 +1107,7 @@ function SeriesBookOpeningRoute({params}: {params: BookDetailParams}) {
         });
         if (error || !data || !('book' in data)) throw error ?? new Error('Edition lookup was incomplete');
         return data.book;
-      })).then(({ value: book, fromCache }) => {
+      }, searchNovoriBooks)).then(({ value: book, fromCache }) => {
         localCacheLog('series-edition', fromCache ? 'HIT' : 'MISS');
         if (active) setResult({book,failed:false});
       }, () => {
