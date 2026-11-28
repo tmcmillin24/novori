@@ -81,6 +81,7 @@ function makeHandler({ cacheRows = [], editionRows = [], upstream }) {
         },
       };
       if (name.endsWith('/author-search-catalog.ts')) return require('../supabase/functions/_shared/author-search-catalog');
+      if (name.endsWith('/series-lookup.ts')) return require('../supabase/functions/_shared/series-lookup');
       if (name.endsWith('/book-edition-metadata.ts')) return require('../supabase/functions/_shared/book-edition-metadata');
       throw Error(name);
     },
@@ -221,4 +222,50 @@ test('new series evidence refreshes a prior author match and exposes an ISBN ver
  const calls = mock.providerCalls.length;
  await mock.request();
  expect(mock.providerCalls).toHaveLength(calls);
+});
+
+test('a cold lookup finds the verifiable series member even if ISBNdb only returned an alternate printing', async () => {
+ const wrongWork = book(101,title,aliasIsbn);
+ const correctWork = {...book(), book_series:[{position:2,series}]};
+ const mock = makeHandler({upstream:async(kind)=>{
+  if (kind==='HardcoverByIsbn') return {data:{books:[wrongWork]}};
+  if (kind==='HardcoverSearchBatch') return {data:{book0:{results:{hits:[wrongWork,correctWork].map(searchDocument)}}}};
+  return {data:{books:[wrongWork,correctWork]}};
+ }});
+ const {status,data} = await mock.request();
+ expect(status).toBe(200);
+ expect(data.popularity.printing).toMatchObject({hardcoverBookId:workId,rating:4.39,
+   work:{title,series:{id:51,name:'The Original Trilogy',position:2}}});
+ expect(data.catalogEditions).toEqual({});
+ expect(mock.providerCalls.map(call=>call.kind)).toEqual(['HardcoverByIsbn','HardcoverSearchBatch','HardcoverSearchStats']);
+});
+
+test('known series membership can use a retained edition even if Hardcover is down', async () => {
+ const member = {id:workId,title,authors:[author],position:2,isbns:[seriesIsbn]};
+ const cacheRows = cachedSeries(member);
+ const previouslyOpened = edition('stale-but-verified-printing',seriesIsbn,title,author,'und');
+ cacheRows.push({provider:'hardcover_series',expires_at:'2001-01-01',stale_until:'2099-01-01',
+   request_key:'resolved-edition:v1:51:204',response_json:previouslyOpened});
+ const mock = makeHandler({cacheRows,upstream:async()=>({errors:[{message:'unavailable'}]})});
+ const {status,data} = await mock.request();
+ expect(status).toBe(200);
+ expect(data.incomplete).toBe(true);
+ expect(data.popularity.printing).toMatchObject({hardcoverBookId:workId,rating:null,
+  work:{series:{id:51,position:2},resolvedSeriesEdition:true}});
+ expect(data.catalogEditions.printing.id).toBe(previouslyOpened.id);
+ expect(mock.writes).toEqual([]);
+});
+
+test('an already opened parent series can verify its sequel without a membership index', async () => {
+ const member={id:workId,title,authors:[author],position:2,isbns:[seriesIsbn]};
+ const cacheRows=[{provider:'hardcover_series',expires_at:'2099-01-01',
+  request_key:'series:v7:'+series.slug+':1',response_json:{series,books:[member]}}];
+ const mock=makeHandler({cacheRows,upstream:async(kind,variables)=>{
+   expect(kind).toBe('HardcoverByIsbn');
+   expect(variables.ids).toEqual([workId]);
+   return {data:{books:[book()]}};
+ }});
+ const {data}=await mock.request();
+ expect(data.popularity.printing).toMatchObject({hardcoverBookId:workId,work:{series:{id:51,position:2}}});
+ expect(mock.providerCalls).toHaveLength(1);
 });

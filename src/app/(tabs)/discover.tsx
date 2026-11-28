@@ -53,6 +53,7 @@ import { initialWindowMetrics, SafeAreaProvider, SafeAreaView } from 'react-nati
 import { NovoriColors } from '../../constants/novori-theme';
 import BookCoverImage from '../../components/BookCoverImage';
 import BookSearchRatings from '../../components/BookSearchRatings';
+import { searchSeriesOpening, type SearchSeriesLink } from '../../lib/discover-book-opening';
 import {
   getNovoriSearchBookCover,
   searchNovoriBooks,
@@ -87,6 +88,8 @@ type GoogleBookItem = {
     hardcoverRatingsCount?: number | null;
     hardcoverReviewsCount?: number | null;
     canonicalCoverUrl?: string | null;
+    series?: SearchSeriesLink;
+    resolvedSeriesEdition?: boolean;
   };
 
   volumeInfo: {
@@ -1541,6 +1544,7 @@ type OpenBookOptions = {
   canonicalizeWork?: boolean;
   trustedCover?: boolean;
   discoveryId?: number;
+  series?: SearchSeriesLink;
 };
 
 const DiscoverBookCard = memo(
@@ -1611,13 +1615,13 @@ const DiscoverBookCard = memo(
           onOpenBook(
             item.id,
             {
-              coverUrl:
-                cover,
+              coverUrl: item.novoriWork?.series && !item.novoriWork.resolvedSeriesEdition ? undefined : cover,
               title:
                 info.title,
               subtitle: info.subtitle,
               rating: item.novoriWork?.hardcoverRating,
               ratingsCount: item.novoriWork?.hardcoverRatingsCount,
+              series: item.novoriWork?.series,
               authors:
                 info.authors,
               isbn,
@@ -3230,6 +3234,7 @@ export default function DiscoverScreen() {
             '/book/[id]',
           params: {
             id: bookId,
+            ...searchSeriesOpening(options?.series),
             source: 'discover',
             ...(options?.subtitle ? { clickedSubtitle: options.subtitle } : {}),
             ...(options?.rating != null ? { clickedRating: String(options.rating) } : {}),

@@ -270,23 +270,26 @@ test('failed rating enrichment does not cache an incomplete completed search', a
  expect(api.popularityCalls).toHaveLength(2);
 });
 
-test('cover-ready results arrive before deferred ratings, coalesce, and cache only final enrichment',async()=>{
+test('a fixed ISBN can show its cover before deferred ratings, and an identical search coalesces',async()=>{
  let finish;const stats=new Promise(resolve=>{finish=resolve;});
- const api=load([book('original','Jane Writer','The Book')],{},()=>stats);
+ const isbn='9780439023481';
+ const original=book('original','Jane Writer','The Book');
+ original.volumeInfo.industryIdentifiers=[{type:'ISBN_13',identifier:isbn}];
+ const api=load([original],{},()=>stats);
  const progress=jest.fn(),late=jest.fn();
  let complete=false;
- const a=api.searchNovoriBooks('The Book',0,{onProgress:progress}).then(rows=>{complete=true;return rows;});
+ const a=api.searchNovoriBooks(isbn,0,{onProgress:progress}).then(rows=>{complete=true;return rows;});
  for(let i=0;i<100&&!progress.mock.calls.length;i++)await Promise.resolve();
  expect(progress).toHaveBeenCalledTimes(1);expect(complete).toBe(false);
  const cover=api.getNovoriSearchBookCover(progress.mock.calls[0][0][0]);
- const b=api.searchNovoriBooks('The Book',0,{onProgress:late});
+ const b=api.searchNovoriBooks(isbn,0,{onProgress:late});
  expect(late).toHaveBeenCalledTimes(1);
  finish({original:{usersCount:200,rating:4.5,ratingsCount:100,reviewsCount:20}});
  const [rows,other]=await Promise.all([a,b]);
  expect(rows[0].novoriWork.hardcoverRatingsCount).toBe(100);
  expect(other).toEqual(rows);expect(api.getNovoriSearchBookCover(rows[0])).toBe(cover);
  expect(api.popularityCalls).toHaveLength(1);
- expect((await api.searchNovoriBooks('The Book'))[0].novoriWork.hardcoverRatingsCount).toBe(100);
+ expect((await api.searchNovoriBooks(isbn))[0].novoriWork.hardcoverRatingsCount).toBe(100);
  expect(api.popularityCalls).toHaveLength(1);
 });
 
@@ -300,14 +303,14 @@ test('uploaded Lion catalog records retain publisher artwork through the shared 
  expect(api.getNovoriSearchBookCover(results[0])).toMatch(/^https:\/\/images\.isbndb\.com\//);
 });
 
-test('single books beat popular collections in final and progressive search results',async()=>{
+test('single books beat popular collections after search verifies their identities',async()=>{
  const novel=book('single','Alex Author','The Far Shore');
  const set=book('bundle','Alex Author','The Far Shore: Books 1–3');
  const api=load([set,novel],{},{bundle:{usersCount:15000,rating:5},single:{usersCount:20,rating:4}});
  const early=[];
  const rows=await api.searchNovoriBooks('The Far Shore',0,{onProgress:results=>early.push(results.map(row=>row.id))});
  expect(rows[0].id).toBe('single');
- expect(early[0][0]).toBe('single');
+ expect(early).toEqual([]);
  expect(api.prioritizeBookSearchProducts([set,novel],'The Far Shore').map(row=>row.id)).toEqual(['single','bundle']);
  expect(api.prioritizeBookSearchProducts([novel,set],'The Far Shore box set').map(row=>row.id)).toEqual(['bundle','single']);
 });
@@ -324,11 +327,12 @@ test.each(['Onyx Stomr','Onyx Strm','Cort of Thorns and Roses','Court of Thorns 
  expect(api.searchCalls.length).toBeLessThanOrEqual(3);
 });
 
-test('author cards merge a verified series label into the plain-title work while Discover keeps both editions', async () => {
+test('author cards and Discover both merge a verified series label into the same plain-title work', async () => {
  const author = 'Brandon Sanderson';
  const plain = book('original', author, 'The Well of Ascension');
  const alias = book('alias', author, 'The Well of Ascension Book Two of Mistborn');
- const counts = {hardcoverBookId: 32, usersCount: 8400, rating: 4.42, ratingsCount: 3500, reviewsCount: 140};
+ const counts = {hardcoverBookId: 32, usersCount: 8400, rating: 4.42, ratingsCount: 3500, reviewsCount: 140,
+   work:{title:'The Well of Ascension',isbns:[]}};
  const api = load([alias, plain], {}, {original:counts, alias:counts});
 
  const rows = await api.searchAuthorBooks(author);
@@ -337,8 +341,8 @@ test('author cards merge a verified series label into the plain-title work while
  expect(rows[0].book.novoriWork.googleBookIds.sort()).toEqual(['alias','original']);
  expect(api.popularityCalls).toHaveLength(1);
  expect(api.popularityCalls[0].books.map(row=>row.title)).toEqual(['The Well of Ascension','The Well of Ascension']);
- expect((await api.searchNovoriBooks('The Well of Ascension')).map(book=>book.id)).toEqual(['original','alias']);
- expect(api.popularityCalls[1].books.find(row=>row.googleBookId==='alias').title).toBe(alias.volumeInfo.title);
+ expect((await api.searchNovoriBooks('The Well of Ascension')).map(book=>book.id)).toEqual(['original']);
+ expect(api.popularityCalls[1].books.every(row=>row.title==='The Well of Ascension')).toBe(true);
 });
 
 test('author cards use a clean verified title even when the catalog only returned the labeled edition', async () => {
@@ -385,8 +389,7 @@ test('author search verifies the published nested series label using the existin
  expect(api.popularityCalls[0].books[0]).toMatchObject({isbns:['9781250318572'],seriesLabelAlias:true});
 
  await api.searchNovoriBooks('The Well of Ascension');
- expect(api.popularityCalls[1].books[0].title).toBe(alias.volumeInfo.title);
- expect(api.popularityCalls[1].books[0]).not.toHaveProperty('seriesLabelAlias');
+ expect(api.popularityCalls[1].books[0]).toMatchObject({title:'The Well of Ascension',seriesLabelAlias:true,resolveWork:true});
 });
 
 test('author name in Discover and pickers resolves to the verified series edition, with the same card as the author page', async () => {
@@ -397,8 +400,9 @@ test('author name in Discover and pickers resolves to the verified series editio
  alias.volumeInfo.industryIdentifiers = [{type:'ISBN_13', identifier:'9781250318572'}];
  canonical.volumeInfo.industryIdentifiers = [{type:'ISBN_13', identifier:'9781250868299'}];
  const ratings = {hardcoverBookId:204, usersCount:8300, rating:4.39, ratingsCount:3512, reviewsCount:73,
-   work:{title, isbns:['9781250868299','9781250318572']}};
- const api = load([alias], {[title]:[canonical,alias]}, {printing:ratings,'series-edition':ratings}, {printing:canonical});
+   work:{title, isbns:['9781250868299','9781250318572'],
+    series:{id:51,name:'The Original Trilogy',position:2},resolvedSeriesEdition:true}};
+ const api = load([alias], {}, {printing:ratings}, {printing:canonical});
 
  const [typed] = await api.searchNovoriBooks(author);
  const [authorPage] = await api.searchAuthorBooks(author);
@@ -414,8 +418,9 @@ test('author name in Discover and pickers resolves to the verified series editio
  expect(api.popularityCalls[0]).toEqual(api.popularityCalls[1]);
 
  const titleSearch = await api.searchNovoriBooks(title);
- expect(titleSearch[0].id).toBe('series-edition');
- expect(api.popularityCalls[2]).not.toHaveProperty('resolveWorks');
+ expect(titleSearch).toEqual([typed]);
+ expect(typed.novoriWork).toMatchObject({resolvedSeriesEdition:true,series:{id:51,bookId:204,position:2}});
+ expect(api.popularityCalls[2]).toEqual(api.popularityCalls[1]);
 });
 
 test('author search keeps its mode and reconciles late verified editions across more than fifty works', async () => {
@@ -501,4 +506,29 @@ test('verified work aliases in a stack keep the existing draft edition selected 
  expect(api.searchBookIncludesEdition(work,'unrelated')).toBe(false);
  const direct = await api.searchNovoriBooks('The Storm Gate');
  expect(api.searchBookIncludesEdition(direct.find(row=>row.id==='original'),'printing')).toBe(false);
+});
+
+test('a labeled ISBNdb result never becomes tappable while its verified series identity is pending', async () => {
+ const title = 'The Well of Ascension';
+ const author = 'Brandon Sanderson';
+ const alias = book('printing', author, title + ': Book Two of Mistborn');
+ const isbn = '9781250318572';
+ alias.volumeInfo.industryIdentifiers = [{type:'ISBN_13',identifier:isbn}];
+ let finish;
+ const pending = new Promise(resolve => { finish = resolve; });
+ const api = load([alias], {}, request => request.resolveWorks ? pending : {});
+ const preview = jest.fn();
+ const result = api.searchNovoriBooks(title, 0, { onProgress:preview });
+ for (let tick=0; tick<80 && !api.popularityCalls.length; tick++) await Promise.resolve();
+ expect(api.popularityCalls).toHaveLength(1);
+ expect(preview).not.toHaveBeenCalled();
+ finish({ printing:{hardcoverBookId:204,usersCount:8300,rating:4.39,ratingsCount:3512,
+   work:{title,isbns:[],series:{id:51,name:'The Original Trilogy',position:2}}} });
+ const [item] = await result;
+ expect(item).toMatchObject({volumeInfo:{title},novoriWork:{hardcoverRating:4.39,
+   resolvedSeriesEdition:false,series:{id:51,bookId:204,position:2}}});
+ const isbnHit = await api.searchNovoriBookByIsbn(isbn);
+ expect(isbnHit.id).toBe('printing');
+ expect(isbnHit.novoriWork.series).toBeUndefined();
+ expect(api.popularityCalls[1]).not.toHaveProperty('resolveWorks');
 });

@@ -3,17 +3,18 @@ const source = fs.readFileSync(path.join(__dirname, '../src/app/book/[id]/index.
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const flush = async () => { for (let i = 0; i < 25; i++) await Promise.resolve(); };
 
-function harness({ canonicalId = 'book', failStatus = false, discoveryId = undefined, cachedExtras = false, seriesSnapshot = undefined, verifiedWork = undefined } = {}) {
+function harness({ canonicalId = 'book', failStatus = false, discoveryId = undefined, cachedExtras = false, seriesSnapshot = undefined, verifiedWork = undefined, seriesLookupId = undefined, sourceName = 'library', seriesRating = undefined } = {}) {
   const state = {}, reader = deferred(), cover = deferred(), cart = deferred(), rating = deferred(), reviews = deferred(), work = deferred();
   const book = { id: 'book', novoriWork: verifiedWork, volumeInfo: { title: 'Dune', authors: ['Frank Herbert'], industryIdentifiers: [] } };
   const setters = Object.fromEntries([...new Set(source.match(/\bset[A-Z]\w+/g))].map(name => [name, jest.fn(value => { state[name] = typeof value === 'function' ? value(state[name]) : value; })]));
   let metadataOptions;
   const getUserBook = jest.fn(id => failStatus ? Promise.reject(Error('offline')) : reader.promise.then(row => ({ ...row, google_book_id: id })));
   const deps = {
-    initialBook: undefined, seriesLookupId: undefined, seriesMemberId: undefined,
+    initialBook: undefined, seriesLookupId, seriesMemberId: undefined, presentSeriesEdition: value => value,
+    seriesSearchRating: seriesRating?.rating, seriesSearchRatingsCount: seriesRating?.count,
     foundExtraLifetime: {}, confirmedEmptyLifetime: {},
     preserveBookDescription: require('../src/lib/book-description').preserveBookDescription,
-    ...setters, seriesSnapshot, syncEditionPages: jest.fn(async()=>{}), applyEditionPages: require('../src/lib/edition-pages').applyEditionPages, discoveryId, rememberDiscoveryBookId: jest.fn(), id: 'book', source: 'library', canonicalizeWork: canonicalId === 'book' ? '0' : '1',
+    ...setters, seriesSnapshot, syncEditionPages: jest.fn(async()=>{}), applyEditionPages: require('../src/lib/edition-pages').applyEditionPages, discoveryId, rememberDiscoveryBookId: jest.fn(), id: 'book', source: sourceName, canonicalizeWork: canonicalId === 'book' ? '0' : '1',
     clickedTitle: 'Dune', discoverClickedAuthors: ['Frank Herbert'], clickedIsbn: undefined, discoverCoverUrl: 'https://covers/current',
     savedStatusVersion: { current: 0 }, bookLoadGeneration: { current: 0 }, firstFocusBook: { current: null }, isSavedBookContext: true,
     getUserBook,
@@ -132,4 +133,18 @@ test('opening a verified author result reuses the ratings without another batch 
  expect(h.deps.getUserBook).toHaveBeenCalledWith('book');
  expect(h.deps.resolveHardcoverRating).not.toHaveBeenCalled();
  expect(h.deps.publicBookCache.read).not.toHaveBeenCalled();
+});
+
+test('a verified series result keeps its reading edition and rating during detail loading', async () => {
+ const h = harness({canonicalId:'misleading-publisher-printing',seriesLookupId:51,sourceName:'discover',
+   seriesRating:{rating:4.39,count:3512}});
+ h.open();
+ await flush();
+ expect(h.state.setBook.id).toBe('book');
+ expect(h.deps.resolveClickedDiscoverBook).not.toHaveBeenCalled();
+ expect(h.deps.getUserBook).toHaveBeenCalledWith('book');
+ expect(h.state.setHardcoverRating).toBe(4.39);
+ expect(h.state.setHardcoverRatingsCount).toBe(3512);
+ expect(h.deps.resolveHardcoverRating).not.toHaveBeenCalled();
+ expect(h.deps.loadSeries).toHaveBeenCalledWith(h.book,expect.any(Function),h.work.promise,undefined);
 });

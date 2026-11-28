@@ -340,7 +340,8 @@ export default function CreatePostScreen() {
   ] =
     useState('');
 
-  const {results:bookResults,busy:bookSearching,error:bookSearchError,submit:submitBookSearch,pagination:bookSearchPagination}
+  const {results:bookResults,busy:bookSearching,error:bookSearchError,submit:submitBookSearch,
+    pagination:bookSearchPagination,selectResult,selectingBookId,selectionError}
     = useBookSearchResults(bookPickerVisible,bookQuery);
 
   useEffect(() => {
@@ -1887,6 +1888,7 @@ export default function CreatePostScreen() {
               false
             }
           >
+            {selectionError ? <Text accessibilityLiveRegion="polite" style={styles.bookSearchStateText}>{selectionError}</Text> : null}
             {bookSearchError ? (
               <View
                 style={
@@ -1991,11 +1993,9 @@ export default function CreatePostScreen() {
                       key={
                         item.id
                       }
-                      onPress={() =>
-                        selectBook(
-                          item
-                        )
-                      }
+                      disabled={selectingBookId !== null}
+                      accessibilityState={{ busy: selectingBookId === item.id }}
+                      onPress={() => selectResult(item, selectBook)}
                       style={({
                         pressed,
                       }) => [
@@ -2073,15 +2073,9 @@ export default function CreatePostScreen() {
                         <BookSearchRatings book={item} />
                       </View>
 
-                      <Ionicons
-                        name="add-circle-outline"
-                        size={
-                          22
-                        }
-                        color={
-                          colors.gold
-                        }
-                      />
+                      {selectingBookId === item.id
+                        ? <ActivityIndicator size="small" color={colors.gold}/>
+                        : <Ionicons name="add-circle-outline" size={22} color={colors.gold}/>}
                     </Pressable>
                   );
                 }

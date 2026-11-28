@@ -170,7 +170,8 @@ export default function CreateBookStackScreen() {
   ] =
     useState('');
 
-  const {results,busy:searching,error:searchError,submit:searchImmediately,pagination:bookSearchPagination}
+  const {results,busy:searching,error:searchError,submit:searchImmediately,
+    pagination:bookSearchPagination,selectResult,selectingBookId,selectionError}
     = useBookSearchResults(searchOpen,query);
 
   const [
@@ -1103,16 +1104,8 @@ export default function CreateBookStackScreen() {
             ) : null}
           </View>
 
-          {searchError ? (
-            <Text
-              style={
-                styles.searchError
-              }
-            >
-              {
-                searchError
-              }
-            </Text>
+          {searchError || selectionError ? (
+            <Text accessibilityLiveRegion="polite" style={styles.searchError}>{searchError || selectionError}</Text>
           ) : null}
 
           <ScrollView
@@ -1162,18 +1155,16 @@ export default function CreateBookStackScreen() {
                     book
                   );
 
-                const resolving = resolvingBookIds.some(id => searchBookIncludesEdition(book, id));
+                const resolving = selectingBookId === book.id || resolvingBookIds.some(id => searchBookIncludesEdition(book, id));
 
                 return (
                   <Pressable
                     key={
                       book.id
                     }
-                    onPress={() =>
-                      void toggleBookSelection(
-                        book
-                      )
-                    }
+                    disabled={selectingBookId !== null}
+                    accessibilityState={{ selected: added, busy: resolving }}
+                    onPress={() => added ? void toggleBookSelection(book) : selectResult(book, toggleBookSelection)}
                     style={({ pressed }) => [
                       styles.searchResult,
                       added &&

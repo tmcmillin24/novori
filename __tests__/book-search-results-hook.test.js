@@ -1,7 +1,10 @@
 import React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { useBookSearchResults } from '../src/hooks/use-book-search-results';
+import { resolveSearchSeriesSelection } from '../src/lib/series-book-selection';
 import { searchNovoriBooks, hasMoreBookSearchResults, mergeBookSearchPages } from '../src/lib/book-search';
+
+jest.mock('../src/lib/series-book-selection', () => ({ resolveSearchSeriesSelection:jest.fn() }));
 
 jest.mock('../src/lib/book-search', () => ({
   BOOK_SEARCH_PAGE_SIZE:40,
@@ -67,4 +70,33 @@ test('a late page cannot overwrite results after a picker switches queries',asyn
   await act(async()=>jest.advanceTimersByTime(240));
   await act(async()=>resolveOldPage([book('late')]));
   expect(current.results.map(row=>row.id)).toEqual(['current']);
+});
+
+test('a picker waits for the verified reading edition and can retry after a failure',async()=>{
+  const row = {...book('publisher-record'),novoriWork:{series:{id:51,bookId:204}}};
+  const correct = {...book('series-edition'),novoriWork:{series:row.novoriWork.series,resolvedSeriesEdition:true}};
+  searchNovoriBooks.mockResolvedValueOnce([row]);
+  resolveSearchSeriesSelection.mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce(correct);
+  await open('Well of Ascension');
+  const choose = jest.fn();
+  await act(async()=>current.selectResult(row,choose));
+  expect(choose).not.toHaveBeenCalled();
+  expect(current.selectionError).toMatch(/Tap the book to try again/);
+  await act(async()=>current.selectResult(row,choose));
+  expect(choose).toHaveBeenCalledWith(correct);
+  expect(current.results).toEqual([correct]);
+});
+
+test('a verification that finishes after the picker is closed cannot change the draft',async()=>{
+  const row = {...book('publisher-record'),novoriWork:{series:{id:52,bookId:205}}};
+  searchNovoriBooks.mockResolvedValueOnce([row]);
+  let finish;
+  resolveSearchSeriesSelection.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  await open('New title');
+  const choose = jest.fn();
+  await act(async()=>current.selectResult(row,choose));
+  expect(current.selectingBookId).toBe('publisher-record');
+  await act(async()=>component.update(<Picker query="New title" visible={false}/>));
+  await act(async()=>finish(book('resolved')));
+  expect(choose).not.toHaveBeenCalled();
 });

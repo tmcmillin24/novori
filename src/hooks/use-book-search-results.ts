@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { BOOK_SEARCH_PAGE_SIZE, hasMoreBookSearchResults, mergeBookSearchPages, searchNovoriBooks, type GoogleBookSearchItem } from '../lib/book-search';
+import { resolveSearchSeriesSelection } from '../lib/series-book-selection';
+
+type ChooseResult = (book: GoogleBookSearchItem) => void | Promise<void>;
 
 type SearchState = {
   term: string;
@@ -10,13 +13,19 @@ type SearchState = {
   hasMore: boolean;
   loadingMore: boolean;
   pageError: boolean;
+  selectingBookId: string | null;
+  selectionError: string;
 };
 
 export function useBookSearchResults(visible: boolean, query: string, mode?: 'author') {
   const term = query.normalize('NFKC').trim().replace(/\s+/g, ' ');
   const enabled = visible && term.length >= 2;
   const [state, setState] = useState<SearchState | null>(null);
-  const actions = useRef<{ submit: () => void; loadMore: () => void } | null>(null);
+  const actions = useRef<{
+    submit: () => void;
+    loadMore: () => void;
+    select: (book: GoogleBookSearchItem, choose: ChooseResult) => void;
+  } | null>(null);
 
   useEffect(() => {
     if (!enabled) {
@@ -28,6 +37,7 @@ export function useBookSearchResults(visible: boolean, query: string, mode?: 'au
     let nextIndex = BOOK_SEARCH_PAGE_SIZE;
     let view: SearchState = {
       term, mode, results: [], busy: true, error: '', hasMore: false, loadingMore: false, pageError: false,
+      selectingBookId: null, selectionError: '',
     };
     const update = (patch: Partial<SearchState>) => {
       if (!active) return;
@@ -73,10 +83,31 @@ export function useBookSearchResults(visible: boolean, query: string, mode?: 'au
       }
     }
 
+    async function select(book: GoogleBookSearchItem, choose: ChooseResult) {
+      if (!active || view.selectingBookId) return;
+      if (!book.novoriWork?.series) {
+        void choose(book);
+        return;
+      }
+
+      update({ selectingBookId: book.id, selectionError: '' });
+      try {
+        const edition = await resolveSearchSeriesSelection(book);
+        if (!active) return;
+        update({ results: view.results.map(row => row.id === book.id ? edition : row) });
+        void choose(edition);
+      } catch {
+        update({ selectionError: 'Could not verify this series edition. Tap the book to try again.' });
+      } finally {
+        update({ selectingBookId: null });
+      }
+    }
+
     const timer = setTimeout(() => void run(), mode === 'author' ? 0 : 240);
     actions.current = {
       submit: () => { clearTimeout(timer); void run(); },
       loadMore: () => void loadMore(),
+      select: (book, choose) => void select(book, choose),
     };
     return () => { active = false; clearTimeout(timer); actions.current = null; };
   }, [enabled, mode, term]);
@@ -87,6 +118,9 @@ export function useBookSearchResults(visible: boolean, query: string, mode?: 'au
     busy: current?.busy ?? enabled,
     error: current?.error ?? '',
     submit: () => actions.current?.submit(),
+    selectResult: (book: GoogleBookSearchItem, choose: ChooseResult) => actions.current?.select(book, choose),
+    selectingBookId: current?.selectingBookId ?? null,
+    selectionError: current?.selectionError ?? '',
     pagination: {
       hasMore: current?.hasMore ?? false,
       loadingMore: current?.loadingMore ?? false,
