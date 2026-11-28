@@ -6,7 +6,7 @@ import { normalizeIsbnDbEdition, isCatalogCollection, isCatalogSupplement, catal
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { cachedProviderValue, createCacheAdmin, fetchJsonWithTimeout, requireReader } from './provider-cache.ts';
 import { recordGoogleBooksInCatalog } from './book-catalog.ts';
-import { matchesSeriesSearch, readCachedSeriesSearch, scopedSeriesSearchTitles, seriesSearchQuery, shouldTryTitleSearch } from './series-search-recovery.ts';
+import { readVerifiedCatalogSearch, scopedSeriesSearchTitles, searchMatchedEdition, seriesSearchQuery, shouldTryTitleSearch } from './series-search-recovery.ts';
 
 export const isbnDbEnabled = () => Deno.env.get('NOVORI_BOOK_PROVIDER') === 'isbndb';
 const PROVIDER = 'isbndb';
@@ -234,7 +234,8 @@ export async function isbnDbSearch(admin: SupabaseClient, userId: string, query:
 }
 
 async function recoverTitleSearch(admin: SupabaseClient, userId: string, search: NonNullable<ReturnType<typeof seriesSearchQuery>>, ranked: Book[]) {
-  const matches = (books: Book[]) => books.map(normalizeIsbnDbEdition).filter(book => matchesSeriesSearch(book, search));
+  const matches = (books: Book[]) => books.map(book => searchMatchedEdition(normalizeIsbnDbEdition(book), search))
+    .filter((book): book is Book => book !== null);
   if (search.prefixes.length) {
     // The series resolver may already have searched the exact title under a
     // different spelling of the combined query. Read all likely keys at once.
@@ -269,12 +270,12 @@ async function searchCatalog(admin: SupabaseClient, userId: string, query: strin
     !validIsbn13(isbnText) && !isbn13From10(isbnText) ? seriesSearchQuery(query) : null;
   if (!search) return isbnDbSearch(admin, userId, query, startIndex);
 
-  const cachedSeries = readCachedSeriesSearch<Book>(admin, search);
+  const verifiedCatalog = readVerifiedCatalogSearch<Book>(admin, search);
   const ranked = await isbnDbSearch(admin, userId, query, startIndex).catch(async error => {
-    if ((await cachedSeries).length === 0) throw error;
+    if ((await verifiedCatalog).length === 0) throw error;
     return { items: [] as Book[], totalItems: 0 };
   });
-  let recovered = await cachedSeries;
+  let recovered = await verifiedCatalog;
   if (!recovered.length && shouldTryTitleSearch(ranked.items, search)) {
     recovered = await recoverTitleSearch(admin, userId, search, ranked.items);
   }

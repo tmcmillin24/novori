@@ -25,11 +25,13 @@ function harness() {
       if ((name === 'novori_record_hardcover_request' || name === 'novori_begin_hardcover_request')) { if(errors.usage) return {error:{message:'tracking unavailable'}}; hardcoverRequests++; return {error:null}; }
       if (name === 'novori_claim_google_books_search') { claims++; return { data: [{ allowed: true, global_upstream_count: claims }] }; }
       if (name === 'novori_search_book_catalog_fuzzy') return { data: catalog };
-      if (name === 'novori_search_cached_series_editions') {
+      if (name === 'novori_search_verified_catalog_editions') {
         if (errors.read) return { error: { message: 'offline' } };
-        const current = [...rows].filter(([key, row]) => key.startsWith('hardcover_series:resolved-edition:v1:') &&
+        const current = [...rows].filter(([key, row]) => (key.startsWith('hardcover_series:resolved-edition:v1:') || key.startsWith('isbndb:book:v2:')) &&
           Date.parse(row.stale_until) > Date.now()).map(([, row]) => row.response_json);
-        return { data: current.filter(book => args.p_titles.includes(book?.volumeInfo?.title?.toLowerCase()))
+        const editions = legacy.filter(row => row.detail_complete && row.isbn_13 && ['google_books','isbndb'].includes(row.provider))
+          .map(row => ({...row.metadata,id:row.provider_book_id}));
+        return { data: [...current, ...editions].filter(book => args.p_titles.includes(book?.volumeInfo?.title?.replace(/\s+\([^()]+\)\s*$/, '').toLowerCase()))
           .map(metadata => ({ metadata })) };
       }
       return { data: null, error: null };
@@ -387,6 +389,30 @@ function isbnHarness() {
   h.setUpstream(async url => url.includes('/book/') ? {book: isbnBook()} : {books:[isbnBook()],total:1});
   return h;
 }
+
+test.each([
+  ['Curse the Heart', 'Mystics of Ashora', 'Emily Blackwood', '9798195073749'],
+  ['Winter Charts', 'The Mapmakers', 'Lena Grant', '9780134093413'],
+])('Discover finds the durable verified edition of %s even with empty provider searches', async (title, series, author, isbn) => {
+  const h = isbnHarness();
+  const id = `nv_${isbn}`;
+  const publishedTitle = `${title} (${series})`;
+  const edition = { id, source:{provider:'isbndb',isbn13:isbn}, volumeInfo:{title:publishedTitle,authors:[author],language:'en'} };
+  h.legacy.push({provider:'isbndb',provider_book_id:id,isbn_13:isbn,detail_complete:true,metadata:edition});
+  h.setCatalog([{google_book_id:id, fetched_at:new Date().toISOString(), metadata:edition}]);
+  h.setUpstream(async () => ({books:[],total:0}));
+  for (const query of [title, `${title} ${author}`, publishedTitle]) {
+    const search = () => h.request('google-books-search', {query});
+    const before = h.isbnRequests;
+    const result = await search();
+    expect(result.data.items.map(book => book.id)).toEqual([id]);
+    expect((await h.request('google-books-detail', {volumeId:id})).data.id).toBe(id);
+    expect((await search()).data).toEqual(result.data);
+    expect(h.isbnRequests - before).toBe(1);
+  }
+  expect((await h.request('google-books-search', {query:`${title} by Other Writer`})).data.items).toEqual([]);
+  expect(h.hardcoverRequests).toBe(0);
+});
 test('ISBNdb search uses header authentication, a separate shared cache and preserves legacy identity', async () => {
   const h = isbnHarness();
   h.legacy.push({ provider_book_id: 'existing-volume', isbn_13: '9780134093413', metadata: { id:'existing-volume',volumeInfo:{title:'Campbell Biology',authors:['Jane B. Reece']}}});
