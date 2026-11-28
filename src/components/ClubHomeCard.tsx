@@ -46,6 +46,8 @@ export default function ClubHomeCard({ club, canViewMembers, rulesExpanded, memb
   const owner = club.membership_role === 'owner';
   const manager = owner || club.membership_role === 'admin';
   const showRules = Boolean(club.rules?.trim()) || owner;
+  const memberCount = club.member_count.toLocaleString();
+  const memberLabel = club.member_count === 1 ? 'member' : 'members';
   return <View style={styles.card}>
     <View style={styles.identity}>
       <Pressable disabled={!club.cover_url} onPress={onPhoto} accessibilityRole="button" accessibilityLabel="Enlarge club photo" style={styles.photo}>
@@ -57,7 +59,7 @@ export default function ClubHomeCard({ club, canViewMembers, rulesExpanded, memb
           <Text style={styles.badge}>{club.privacy === 'private' ? 'Private club' : 'Public club'}</Text>
           {club.membership_role ? <Text style={styles.badge}>· {owner ? 'Owner' : manager ? 'Admin' : 'Member'}</Text> : null}
         </View>
-        {!canViewMembers ? <Text style={styles.members}>{club.member_count.toLocaleString()} {club.member_count === 1 ? 'member' : 'members'}</Text> : null}
+        {!canViewMembers ? <Text style={styles.members}>{memberCount} {memberLabel}</Text> : null}
       </View>
     </View>
     {club.description || club.genres?.length ? <View style={styles.body}>
@@ -66,7 +68,7 @@ export default function ClubHomeCard({ club, canViewMembers, rulesExpanded, memb
       {club.genres?.length ? <View style={styles.genres}>{club.genres.map(genre => <View key={genre} style={styles.genre}><Text style={styles.genreText}>{getClubGenreLabel(genre)}</Text></View>)}</View> : null}
     </View> : null}
     {canViewMembers || onInvite ? <View style={styles.links}>
-      {canViewMembers ? <Pressable accessibilityRole="button" accessibilityLabel={`View ${club.member_count} club members`} accessibilityState={{ expanded: membersVisible }} onPress={onMembers} style={({ pressed }) => [styles.link, pressed && styles.pressed]}><Ionicons name="people-outline" size={16} color={colors.gold} /><Text style={styles.linkText}>{club.member_count.toLocaleString()} {club.member_count === 1 ? 'member' : 'members'}</Text></Pressable> : null}
+      {canViewMembers ? <Pressable accessibilityRole="button" accessibilityLabel={`View ${memberCount} club ${memberLabel}`} accessibilityState={{ expanded: membersVisible }} onPress={onMembers} style={({ pressed }) => [styles.link, pressed && styles.pressed]}><Ionicons name="people-outline" size={16} color={colors.gold} /><Text style={styles.linkText}>{memberCount} {memberLabel}</Text></Pressable> : null}
       {onInvite ? <Pressable accessibilityRole="button" onPress={onInvite} style={({ pressed }) => [styles.link, canViewMembers && styles.inviteLink, pressed && styles.pressed]}>
         <Ionicons name="person-add-outline" size={16} color={colors.gold}/><Text style={styles.linkText}>Invite readers</Text>
       </Pressable> : null}

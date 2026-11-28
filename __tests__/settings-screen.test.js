@@ -11,7 +11,7 @@ import {supabase} from '../src/lib/supabase';
 
 const mockRouter={push:jest.fn(),back:jest.fn(),replace:jest.fn()};
 jest.mock('expo-router',()=>({useRouter:()=>mockRouter}));
-jest.mock('react-native',()=>({Platform:{OS:'ios',select:v=>v.ios??v.default},TurboModuleRegistry:{get:()=>null},ActivityIndicator:'ActivityIndicator',Pressable:'Pressable',View:'View',Text:'Text',ScrollView:'ScrollView',Switch:'Switch',StyleSheet:{create:v=>v,hairlineWidth:.5},Alert:{alert:jest.fn()}}));
+jest.mock('react-native',()=>({Platform:{OS:'ios',select:v=>v.ios??v.default},TurboModuleRegistry:{get:()=>null},ActivityIndicator:'ActivityIndicator',Pressable:'Pressable',View:'View',Text:'Text',TextInput:'TextInput',ScrollView:'ScrollView',Switch:'Switch',StyleSheet:{create:v=>v,hairlineWidth:.5},Alert:{alert:jest.fn()}}));
 jest.mock('../src/components/DeletePostConfirmSheet',()=> 'DeletePostConfirmSheet');
 jest.mock('../src/components/ValidationWarningSheet',()=> 'ValidationWarningSheet');
 jest.mock('@expo/vector-icons',()=>({Ionicons:'Icon'}));
@@ -20,11 +20,17 @@ jest.mock('../src/context/theme-context',()=>({useNovoriTheme:()=>({theme:'dark'
 jest.mock('../src/lib/notifications',()=>({getNotificationPreferences:jest.fn(),updateNotificationPreference:jest.fn()}));
 jest.mock('../src/lib/reading-reminders',()=>({getReadingReminderPreferences:jest.fn(),updateReadingReminderPreferences:jest.fn()}));
 jest.mock('../src/lib/content-filter',()=>({getExplicitLanguagePreference:jest.fn(),setExplicitLanguagePreference:jest.fn()}));
-jest.mock('../src/lib/supabase',()=>({supabase:{auth:{getUser:jest.fn(),signOut:jest.fn()}}}));
+jest.mock('../src/lib/supabase',()=>({supabase:{auth:{getUser:jest.fn(),signOut:jest.fn(),onAuthStateChange:jest.fn()}}}));
 const preferences={new_followers:false,reactions_and_replies:true,club_invites:true,club_activity:true,reading_started:false,reading_finished:true};
 const reminders={daily_checkin:true,still_reading:true,weekly_recap:false,monthly_recap:true,yearly_recap:true,reminder_time:'18:00:00',timezone:'America/Chicago'};
-let view,silence;
-beforeEach(()=>{globalThis.IS_REACT_ACT_ENVIRONMENT=true;jest.clearAllMocks();getNotificationPreferences.mockResolvedValue(preferences);updateNotificationPreference.mockImplementation(async(key,value)=>({...preferences,[key]:value}));getReadingReminderPreferences.mockResolvedValue(reminders);updateReadingReminderPreferences.mockImplementation(async(changes)=>({...reminders,...changes}));getExplicitLanguagePreference.mockResolvedValue(false);setExplicitLanguagePreference.mockImplementation(async value=>value);supabase.auth.getUser.mockResolvedValue({data:{user:{id:'me',email:'reader@example.com'}},error:null});supabase.auth.signOut.mockResolvedValue({error:null});silence=jest.spyOn(console,'error').mockImplementation(()=>{});});
+let view,silence,authListener;
+beforeEach(()=>{globalThis.IS_REACT_ACT_ENVIRONMENT=true;jest.clearAllMocks();getNotificationPreferences.mockResolvedValue(preferences);updateNotificationPreference.mockImplementation(async(key,value)=>({...preferences,[key]:value}));getReadingReminderPreferences.mockResolvedValue(reminders);updateReadingReminderPreferences.mockImplementation(async(changes)=>({...reminders,...changes}));getExplicitLanguagePreference.mockResolvedValue(false);setExplicitLanguagePreference.mockImplementation(async value=>value);supabase.auth.getUser.mockResolvedValue({data:{user:{id:'me',email:'reader@example.com'}},error:null});supabase.auth.signOut.mockResolvedValue({error:null});silence=jest.spyOn(console,'error').mockImplementation(()=>{});
+  supabase.auth.onAuthStateChange.mockImplementation(listener => {
+    authListener = listener;
+    listener('INITIAL_SESSION', {user:{id:'me',email:'reader@example.com'}});
+    return {data:{subscription:{unsubscribe:jest.fn()}}};
+  });
+});
 afterEach(async()=>{if(view)await act(async()=>view.unmount());view=null;silence.mockRestore();});
 async function render(element){await act(async()=>{view=renderer.create(element);});}
 const text=()=>view.root.findAllByType('Text').map(n=>[n.props.children].flat(Infinity).join('')).join(' ');
@@ -42,6 +48,16 @@ test('Settings exposes controls directly and has each destination one tap away',
  expect(toggle('Allow explicit language')).toBeDefined();
  expect(supabase.auth.getUser).not.toHaveBeenCalled();
  await press('Go back');expect(mockRouter.back).toHaveBeenCalled();
+});
+
+test('the streak editor is available only during the designated test account session', async () => {
+  await render(<SettingsScreen/>);
+  const streakInput = () => view.root.findAllByType('TextInput').find(input => input.props.accessibilityLabel === 'Current test streak');
+  expect(streakInput()).toBeUndefined();
+  await act(async () => authListener('SIGNED_IN', {user:{id:'test',email:'novori.acc@gmail.com'}}));
+  expect(streakInput()).toBeDefined();
+  await act(async () => authListener('SIGNED_OUT', null));
+  expect(streakInput()).toBeUndefined();
 });
 
 test('explicit-language preference preserves save, error recovery, and sign-out confirmation',async()=>{

@@ -88,6 +88,8 @@ export default function ClubDetailScreen() {
     const insets = useSafeAreaInsets();
     const params = useLocalSearchParams<{
         id: string;
+        tab?: string;
+        guide?: string;
     }>();
     const { colors } = useNovoriTheme();
     const styles = createStyles(colors);
@@ -176,6 +178,17 @@ export default function ClubDetailScreen() {
     const clubId = typeof params.id === 'string'
         ? params.id
         : '';
+    const welcomeFromNotification = params.guide === '1';
+    const memberClubId = club?.membership_role ? club.id : null;
+    const openedWelcomeLink = useRef<string | null>(null);
+    useEffect(() => {
+        if (!welcomeFromNotification) {
+            openedWelcomeLink.current = null;
+        } else if (memberClubId === clubId && memberExperience && openedWelcomeLink.current !== clubId) {
+            openedWelcomeLink.current = clubId;
+            setWelcomeOpen(true);
+        }
+    }, [clubId, memberClubId, memberExperience, welcomeFromNotification]);
     useEffect(() => {
         if (clubTab === 'posts') return;
         setVisitedTabs(current => current.clubId === clubId && current[clubTab]
@@ -185,9 +198,7 @@ export default function ClubDetailScreen() {
     const pinClubIdRef = useRef(clubId);
     pinClubIdRef.current = clubId;
     useEffect(() => {
-        const tab = (params as {
-            tab?: string;
-        }).tab;
+        const tab = params.tab;
         setClubTab(tab === 'books' ? 'books' : tab === 'events' ? 'events' : 'posts');
         setUpcomingEvents([]);
         setPinnedPosts([]);
@@ -203,9 +214,7 @@ export default function ClubDetailScreen() {
         setInvitePanelOpen(false);
         setSentInviteIds(new Set());
         pendingMemberScroll.current = false;
-    }, [clubId, (params as {
-            tab?: string;
-        }).tab]);
+    }, [clubId, params.tab]);
     const eventDeadline = Math.min(...[...upcomingEvents, ...pinnedPosts.flatMap(post => post.club_event ? [post.club_event] : [])].filter(event => isUpcomingClubEvent(event)).map(event => Date.parse(event.ends_at)));
     const eventNow = useEventClock(Number.isFinite(eventDeadline) ? eventDeadline : undefined);
     const visiblePinnedPosts = pinnedPosts.filter(post => !post.club_event || isUpcomingClubEvent(post.club_event, eventNow));
@@ -1394,12 +1403,14 @@ export default function ClubDetailScreen() {
             router.push({ pathname: '/club-discussions', params: { clubId: club.id } });
         else if (action === 'notification_settings')
             router.push('/notification-settings');
+        else if (action === 'guide')
+            void updateClubExperience('guide');
         else if (action === 'notifications')
             void updateClubExperience('notifications');
         else if (action === 'leave')
             confirmLeave();
     }
-    async function updateClubExperience(action: 'notifications' | 'welcome') {
+    async function updateClubExperience(action: 'notifications' | 'welcome' | 'guide') {
         if (!club?.membership_role || experienceMutation.current)
             return;
         const target = club.id;
@@ -1407,13 +1418,14 @@ export default function ClubDetailScreen() {
         setExperienceBusy(true);
         try {
             const previous = memberExperience ?? await getClubMemberExperience(target);
-            const next = action === 'notifications' ? await setClubNotificationsEnabled(target, !previous.notifications_enabled) : await dismissClubWelcome(target);
+            const next = action === 'notifications' ? await setClubNotificationsEnabled(target, !previous.notifications_enabled)
+                : action === 'welcome' ? await dismissClubWelcome(target) : previous;
             if (experienceMounted.current && pinClubIdRef.current === target) {
                 experienceVersion.current++;
                 setMemberExperience(next);
                 setExperienceWarning('');
-                if (action === 'welcome')
-                    setWelcomeOpen(false);
+                if (action !== 'notifications') setWelcomeOpen(action === 'guide');
+                if (action === 'guide') clubScrollRef.current?.scrollTo({ y: 0, animated: true });
             }
         }
         catch (error) {
