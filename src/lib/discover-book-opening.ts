@@ -19,6 +19,22 @@ export function searchSeriesOpening(series?: SearchSeriesLink) {
   };
 }
 
+const pendingOpenings = new Map<string, GoogleBookSearchItem>();
+let nextOpeningKey = 0;
+
+/** Keep the preview available to its detail route while the search settles. */
+export function searchResultOpening(book?: GoogleBookSearchItem) {
+  if (!book?.novoriSearch) return {};
+  const key = String(++nextOpeningKey);
+  pendingOpenings.set(key, book);
+  if (pendingOpenings.size > 32) pendingOpenings.delete(pendingOpenings.keys().next().value!);
+  return { searchOpeningKey: key };
+}
+
+export function readSearchOpening(key: string) {
+  return pendingOpenings.get(key);
+}
+
 export type BookDetailParams = {
   id: string;
   source?: string;
@@ -38,6 +54,7 @@ export type BookDetailParams = {
   seriesPreviewDate?: string;
   seriesLookupId?: string;
   seriesLookupIsbns?: string;
+  searchOpeningKey?: string;
 };
 
 export function openingAuthors(raw?: string): string[] {

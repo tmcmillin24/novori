@@ -1,7 +1,7 @@
 import { providerTrace } from '../_shared/provider-observability.ts';
 import { cleanCatalogBookTitle, stripCatalogSeriesPosition, catalogWorkTitleKey, normalizeCatalogAuthor } from '../_shared/book-edition-metadata.ts';
 import { cacheDigest, cachedHardcoverFetch, cachedProviderValue, createCacheAdmin, readProviderCache, requireReader, writeProviderCache, recordHit } from '../_shared/provider-cache.ts';
-import { claimApiCacheRefresh, waitForApiCacheFill } from '../_shared/api-cache-guard.ts';
+import { claimApiCacheRefresh } from '../_shared/api-cache-guard.ts';
 import { readSearchSeriesMembers, readSearchWorkEditions } from '../_shared/author-search-catalog.ts';
 import { preferredSeriesWork, verifiedSeriesMembership } from '../_shared/series-lookup.ts';
 
@@ -398,6 +398,39 @@ function cachedPopularity(row: any): Popularity | null {
   const value = row?.response_json;
   return value?.kind === 'book_popularity' ? value.value : value;
 }
+
+type CacheRow = NonNullable<Awaited<ReturnType<typeof readProviderCache>>>;
+
+function usablePopularityRow(row: CacheRow | undefined) {
+  return row && (Date.parse(row.expires_at) > Date.now() ||
+    (cachedPopularity(row) && Date.parse(row.stale_until) > Date.now())) ? row : undefined;
+}
+
+async function readPopularityRows(admin: ReturnType<typeof createCacheAdmin>, provider: string, keys: string[]) {
+  const unique = [...new Set(keys)];
+  const batches = [];
+  for (let offset = 0; offset < unique.length; offset += 30) {
+    batches.push(admin.from('book_api_cache')
+      .select('request_key,response_json,status_code,fetched_at,expires_at,stale_until')
+      .eq('provider', provider).in('request_key', unique.slice(offset, offset + 30)));
+  }
+  const responses = await Promise.all(batches);
+  const rows = new Map<string, CacheRow>();
+  for (const { data, error } of responses) {
+    if (error) throw new Error('Could not read shared popularity cache: ' + error.message);
+    for (const row of data ?? []) rows.set(row.request_key, row);
+  }
+  return rows;
+}
+
+async function mapPopularityBatch<T, R>(items: T[], run: (item: T) => Promise<R>) {
+  const results: R[] = [];
+  for (let offset = 0; offset < items.length; offset += 8) {
+    results.push(...await Promise.all(items.slice(offset, offset + 8).map(run)));
+  }
+  return results;
+}
+
 function toPopularity(best: HardcoverBookCore): Popularity {
   const count = (value?: number | null) => value != null && Number.isSafeInteger(Number(value)) && Number(value) >= 0
     ? Number(value) : null;
@@ -503,27 +536,35 @@ Deno.serve(async request => {
       },
     });
     let incomplete = false;
+    const available: Record<string, Popularity> = {};
     const payload = await cachedProviderValue({ admin, provider, key: batchKey, freshMs, staleMs, valueLifetime: value => Object.keys(value.popularity).length < books.length ? { freshMs: 6 * 3600000, staleMs: 6 * 3600000 } : { freshMs, staleMs }, leaseSeconds: 90, sourceExpiresAt: () => sourceExpiresAt, load: async () => {
-      const popularity: Record<string, Popularity> = {};
-      const pending: typeof prepared = [], waiting: typeof prepared = [];
+      const cachedRows = await readPopularityRows(admin, provider, prepared.flatMap(item => item.workKey ? [item.workKey, item.key] : [item.key]));
+      const misses: typeof prepared = [];
+      const hits: string[] = [];
       for (const item of prepared) {
-        let work = item.workKey ? await readProviderCache(admin, provider, item.workKey) : null;
-        if (work && !cachedPopularity(work) && !allowTitleFallback) work = null;
-        let cached = work && Date.parse(work.expires_at) > Date.now() ? work : await readProviderCache(admin, provider, item.key);
+        let work = item.workKey ? cachedRows.get(item.workKey) : undefined;
+        if (work && !cachedPopularity(work) && !allowTitleFallback) work = undefined;
+        let cached = work && Date.parse(work.expires_at) > Date.now() ? work : cachedRows.get(item.key);
         if (cached && !cachedPopularity(cached)) {
           const fetchedAt = Date.parse(cached.fetched_at ?? '');
-          if (!Number.isFinite(fetchedAt) || Date.now() - fetchedAt >= 6 * 3600000) cached = null;
+          if (!Number.isFinite(fetchedAt) || Date.now() - fetchedAt >= 6 * 3600000) cached = undefined;
         }
         if (cached && Date.parse(cached.expires_at) > Date.now()) {
           noteSource(cached);
-          await recordHit(admin,provider,cached === work ? item.workKey! : item.key,false);
+          hits.push(cached === work ? item.workKey! : item.key);
           const result = cachedPopularity(cached);
-          if (result) popularity[item.book.googleBookId] = result;
+          if (result) available[item.book.googleBookId] = result;
           continue;
         }
-        const claim = await claimApiCacheRefresh(admin, provider, allowTitleFallback && item.workKey ? item.workKey : item.key, crypto.randomUUID(), 60);
-        (claim.acquired ? pending : waiting).push(item);
+        misses.push(item);
       }
+      const recordHits = mapPopularityBatch(hits, key => recordHit(admin, provider, key, false)).catch(() => {});
+      const claimed = await mapPopularityBatch(misses, async item => {
+        const claim = await claimApiCacheRefresh(admin, provider, allowTitleFallback && item.workKey ? item.workKey : item.key, crypto.randomUUID(), 60);
+        return { item, acquired: claim.acquired };
+      });
+      const pending = claimed.filter(claim => claim.acquired).map(claim => claim.item);
+      const waiting = claimed.filter(claim => !claim.acquired).map(claim => claim.item);
       const knownIds = [...new Set(pending.flatMap(item => item.series ? [item.series.member.id] : []))].sort((a, b) => a - b);
       const allIsbns = [...new Set<string>(pending.flatMap(item => item.book.isbns))].sort();
       const fields = bookFields(resolveWorks);
@@ -550,13 +591,19 @@ Deno.serve(async request => {
         if (best) matches.set(item.key, best);
       }
       const titleMisses = pending.filter(item => {
+        if (!allowTitleFallback || !item.book.title) return false;
         const matched = matches.get(item.key);
-        const unverifiedLabel = item.book.resolveWork && !item.series && matched &&
-          (!titlesMatch(item.book.title ?? '', matched.title) || (item.book.seriesLabelAlias && !workSeries(matched, item.book)));
-        return allowTitleFallback && item.book.title &&
-          (!matched || matched.rating == null || Number(matched.ratings_count) === 0 || unverifiedLabel);
+        if (!matched) return true;
+        const linkedSeries = workSeries(matched, item.book);
+        // A confirmed series member has the right work ID even if it has
+        // no ratings yet. A title search cannot improve that identity.
+        if (item.series || linkedSeries) return false;
+        const unverifiedLabel = item.book.resolveWork &&
+          (!titlesMatch(item.book.title, matched.title) || item.book.seriesLabelAlias);
+        return matched.rating == null || Number(matched.ratings_count) === 0 || unverifiedLabel;
       });
-      if (titleMisses.length) {
+      let titleFailure: { error: unknown } | undefined;
+      if (titleMisses.length) try {
         // Up to forty title searches travel in one GraphQL request, rather than forty API pulls.
         const variables: Record<string, string> = {};
         const definitions: string[] = [], fields: string[] = [];
@@ -598,11 +645,18 @@ Deno.serve(async request => {
             if (best) matches.set(item.key, best);
           });
         }
+      } catch (error) {
+        titleFailure = { error };
       }
-      for (const item of pending) {
+      const unresolved = new Set(titleFailure ? titleMisses.map(item => item.key) : []);
+      await mapPopularityBatch(pending, async item => {
         const best = matches.get(item.key);
         const series = item.series;
         const fallback = series ? popularityForSeries(series) : null;
+        if (unresolved.has(item.key)) {
+          if (fallback) available[item.book.googleBookId] = fallback;
+          return;
+        }
         const result = best ? toPopularity(best) : fallback;
         if (best && result && item.book.resolveWork) {
           const link = fallback?.work?.series ?? workSeries(best, item.book);
@@ -618,30 +672,48 @@ Deno.serve(async request => {
         await writeProviderCache(admin, provider, item.key, { kind: 'book_popularity', value: result },
           best ? freshMs : 6 * 3600000, best ? staleMs : 6 * 3600000, sourceExpiresAt);
         if (result) {
-          popularity[item.book.googleBookId] = result;
+          available[item.book.googleBookId] = result;
           if (item.workKey) await writeProviderCache(admin, provider, item.workKey, result, freshMs, staleMs, sourceExpiresAt);
         } else if (allowTitleFallback && item.workKey) {
           await writeProviderCache(admin, provider, item.workKey, {kind: 'book_popularity', value: null}, 6 * 3600000, 6 * 3600000, sourceExpiresAt);
         }
+      });
+      await recordHits;
+      if (titleFailure) throw titleFailure.error;
+      const waitingKeys = waiting.map(item => allowTitleFallback && item.workKey ? item.workKey : item.key);
+      let peerRows = await readPopularityRows(admin, provider, waitingKeys);
+      // Poll a single shared batch when the peer is our only source. A
+      // catalog search with useful hits can serve them immediately.
+      if (!resolveWorks || (!Object.keys(available).length && !waiting.some(item => item.series))) {
+        for (let attempt = 0; attempt < 11 && waitingKeys.some(key => !usablePopularityRow(peerRows.get(key))); attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+          peerRows = await readPopularityRows(admin, provider, waitingKeys);
+        }
       }
+      let stillRefreshing = false;
       for (const item of waiting) {
-        const cached = await waitForApiCacheFill(admin, provider, allowTitleFallback && item.workKey ? item.workKey : item.key);
+        const cached = usablePopularityRow(peerRows.get(allowTitleFallback && item.workKey ? item.workKey : item.key));
         if (!cached) {
-          const busy = new Error('Provider refresh is already in progress.');
-          busy.name = 'CacheRefreshBusy';
-          throw busy;
+          stillRefreshing = true;
+          continue;
         }
         noteSource(cached);
         const result = cachedPopularity(cached);
-        if (result) popularity[item.book.googleBookId] = result;
+        if (result) available[item.book.googleBookId] = result;
       }
-      return { popularity };
+      if (stillRefreshing) {
+        const busy = new Error('Provider refresh is already in progress.');
+        busy.name = 'CacheRefreshBusy';
+        throw busy;
+      }
+      return { popularity: available };
     } }).catch(error => {
-      const verified = prepared.flatMap(({book, series}) =>
-        series ? [[book.googleBookId, popularityForSeries(series)] as const] : []);
-      if (!verified.length) throw error;
+      for (const { book, series } of prepared) {
+        if (series && !available[book.googleBookId]) available[book.googleBookId] = popularityForSeries(series);
+      }
+      if (!Object.keys(available).length) throw error;
       incomplete = true;
-      return { popularity: Object.fromEntries(verified) };
+      return { popularity: available };
     });
     // The cached work result is small. Edition choices are read from the current
     // catalog, so a later verified series opening can improve either author view.

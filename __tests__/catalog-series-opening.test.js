@@ -1,10 +1,12 @@
 const { searchSeriesOpening } = require('../src/lib/discover-book-opening');
-const { readNovoriSeriesBook, resolveSearchSeriesSelection } = require('../src/lib/series-book-selection');
+const { readNovoriSeriesBook, resolveSearchBookForOpening, resolveSearchSeriesSelection } = require('../src/lib/series-book-selection');
 const { supabase } = require('../src/lib/supabase');
 const { peekNovoriBookSearch, searchNovoriBookWorkMetadata } = require('../src/lib/book-search');
 
 jest.mock('../src/lib/book-search', () => ({
   peekNovoriBookSearch: jest.fn(),
+  resolvePendingSearchBook: jest.fn(async book => book),
+  getNovoriSearchBookIsbn: () => '9781250318572',
   searchNovoriBookWorkMetadata: jest.fn(async () => []),
 }));
 jest.mock('../src/lib/supabase', () => ({ supabase: { functions: { invoke: jest.fn() } } }));
@@ -91,4 +93,25 @@ test('a ready catalog result and a later series tap share a verified edition wit
   });
   expect(opening).toMatchObject({value:{id:ready.id},fromCache:true});
   expect(supabase.functions.invoke).not.toHaveBeenCalled();
+});
+
+test('a slow or failed ratings batch cannot send a labeled printing to the alternate record', async () => {
+  const candidate = {
+    ...alternate, id:'cold-series-alternate',
+    novoriSearch:{verifySeries:true},
+    volumeInfo:{...alternate.volumeInfo,title:title + ': Book Two of Mistborn'},
+    novoriWork:{...alternate.novoriWork,series:undefined},
+  };
+  const correct = {id:204,title,authors,position:2,isbns:series.isbns};
+  supabase.functions.invoke.mockResolvedValueOnce({error:new Error('temporarily unavailable')});
+  await expect(resolveSearchBookForOpening(candidate)).rejects.toThrow('temporarily unavailable');
+  supabase.functions.invoke.mockResolvedValueOnce({data:{
+    series:{id:51,name:series.name,slug:'the-mistborn-saga-the-original-trilogy'},books:[correct],
+  }});
+  const checked = await resolveSearchBookForOpening(candidate);
+  expect(checked).toMatchObject({volumeInfo:{title},novoriWork:{series,hardcoverRating:null}});
+  expect(searchSeriesOpening(checked.novoriWork.series).id).toBe('hc_series_204');
+  expect(supabase.functions.invoke).toHaveBeenLastCalledWith('hardcover-series', expect.objectContaining({
+    body:expect.objectContaining({title,authors,googleBookId:candidate.id}),
+  }));
 });

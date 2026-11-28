@@ -20,6 +20,7 @@ type Props = {
   onBack: () => void;
   backLabel?: string;
   compact?: boolean;
+  retryEdition?: () => void;
 };
 /** Same hero geometry in both resolving routes; no separate splash-sized cover. */
 export default function BookDetailLoading({
@@ -29,6 +30,7 @@ export default function BookDetailLoading({
   onBack,
   backLabel = "Back",
   compact = false,
+  retryEdition,
 }: Props) {
   const { colors } = useNovoriTheme();
   const block = (width: number | string, height: number) => ({
@@ -123,22 +125,31 @@ export default function BookDetailLoading({
                 style={[block(130, 16), { alignSelf: "center", marginTop: 10 }]}
               />
             )}
-            <View
-              style={styles.progress}
-              accessibilityRole="progressbar"
-              accessibilityLabel="Loading book details"
-            >
-              <ActivityIndicator size="small" color={colors.gold} />
-              <Text
-                style={{
-                  fontFamily: "Inter_400Regular",
-                  fontSize: 12,
-                  color: colors.mutedText,
-                }}
+            {retryEdition ? (
+              <View style={styles.retry}>
+                <Text style={{ color: colors.mutedText }}>Couldn’t check the edition.</Text>
+                <Pressable accessibilityRole="button" onPress={retryEdition} style={styles.back}>
+                  <Text style={{ color: colors.gold }}>Try again</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <View
+                style={styles.progress}
+                accessibilityRole="progressbar"
+                accessibilityLabel="Loading book details"
               >
-                Loading book details…
-              </Text>
-            </View>
+                <ActivityIndicator size="small" color={colors.gold} />
+                <Text
+                  style={{
+                    fontFamily: "Inter_400Regular",
+                    fontSize: 12,
+                    color: colors.mutedText,
+                  }}
+                >
+                  Loading book details…
+                </Text>
+              </View>
+            )}
           </View>
         </View>
         <View
@@ -199,6 +210,7 @@ const styles = StyleSheet.create({
     marginTop: 14,
     minHeight: 24,
   },
+  retry: { alignItems: "center", marginTop: 14 },
   skeleton: { marginTop: 18, gap: 20, opacity: 0.55 },
   row: { flexDirection: "row", justifyContent: "space-between" },
   compactHero: {

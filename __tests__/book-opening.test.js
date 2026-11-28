@@ -1,9 +1,9 @@
 const fs = require('fs'), path = require('path'), vm = require('vm'), ts = require('typescript');
 const source = fs.readFileSync(path.join(__dirname, '../src/app/book/[id]/index.tsx'), 'utf8');
-const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+const deferred = () => { let resolve, reject; const promise = new Promise((done, fail) => { resolve = done; reject = fail; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let i = 0; i < 25; i++) await Promise.resolve(); };
 
-function harness({ canonicalId = 'book', failStatus = false, discoveryId = undefined, cachedExtras = false, seriesSnapshot = undefined, verifiedWork = undefined, seriesLookupId = undefined, sourceName = 'library', seriesRating = undefined } = {}) {
+function harness({ canonicalId = 'book', failStatus = false, discoveryId = undefined, cachedExtras = false, seriesSnapshot = undefined, verifiedWork = undefined, seriesLookupId = undefined, sourceName = 'library', seriesRating = undefined, dev = false } = {}) {
   const state = {}, reader = deferred(), cover = deferred(), cart = deferred(), rating = deferred(), reviews = deferred(), work = deferred();
   const book = { id: 'book', novoriWork: verifiedWork, volumeInfo: { title: 'Dune', authors: ['Frank Herbert'], industryIdentifiers: [] } };
   const setters = Object.fromEntries([...new Set(source.match(/\bset[A-Z]\w+/g))].map(name => [name, jest.fn(value => { state[name] = typeof value === 'function' ? value(state[name]) : value; })]));
@@ -24,8 +24,8 @@ function harness({ canonicalId = 'book', failStatus = false, discoveryId = undef
     getBookISBN: () => null, loadSeries: jest.fn(), getBookCartItem: jest.fn(() => cart.promise),
     resolveHardcoverRating: jest.fn(() => rating.promise), getCommunityBookReviews: jest.fn(() => reviews.promise),
     publicBookCache:{peek:jest.fn(async()=>cachedExtras?{series:{id:1,name:'Dune'},books:[]}:null),read:jest.fn(async(_key,load)=>cachedExtras?{value:{rating:4.2,ratingsCount:150,reviewsCount:10,usersCount:200,googleBookId:'book'},fromCache:true}:{value:await load(),fromCache:false})},bookExtraKey:(kind,id)=>kind+id,validSeriesExtras:()=>true,validRatingExtras:()=>true,
-    __DEV__: false,
-    console: { warn: jest.fn(), error: jest.fn() }, Promise,
+    __DEV__: dev,
+    console: { log: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }, Promise,
   };
   const start = source.indexOf('    let active = true;', source.indexOf('    async function loadBook()') - 500);
   const end = source.indexOf('\n  }, [', start);
@@ -147,4 +147,20 @@ test('a verified series result keeps its reading edition and rating during detai
  expect(h.state.setHardcoverRatingsCount).toBe(3512);
  expect(h.deps.resolveHardcoverRating).not.toHaveBeenCalled();
  expect(h.deps.loadSeries).toHaveBeenCalledWith(h.book,expect.any(Function),h.work.promise,undefined);
+});
+
+test('an Edge Function HTTP failure leaves the book usable without opening the Expo error screen', async () => {
+ const h = harness({dev:true});
+ h.open();
+ await flush();
+ h.reader.resolve({status:'reading'});
+ h.work.resolve(h.book);
+ await flush();
+ h.rating.reject(Object.assign(new Error('non-2xx'),{name:'FunctionsHttpError',context:{status:503}}));
+ await flush();
+ expect(h.state.setBook.id).toBe('book');
+ expect(h.state.setReaderStateReady).toBe(true);
+ expect(h.state.setHardcoverRatingLoading).toBe(false);
+ expect(h.deps.console.error).not.toHaveBeenCalled();
+ expect(h.deps.console.info).toHaveBeenCalledWith('[Novori] Hardcover ratings temporarily unavailable.',{status:503});
 });

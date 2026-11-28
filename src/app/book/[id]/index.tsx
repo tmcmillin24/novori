@@ -3,7 +3,7 @@ import { useBrowsingNavigationScroll } from '../../../components/BrowsingNavigat
 import RemoveBookConfirmSheet from '../../../components/RemoveBookConfirmSheet';
 import { NOVORI_TAB_BAR_HEIGHT } from '../../../components/NovoriBottomBar';
 import BookDetailLoading from '../../../components/BookDetailLoading';
-import { discoverOpening, openingAuthors, type BookDetailParams } from '../../../lib/discover-book-opening';
+import { discoverOpening, openingAuthors, readSearchOpening, searchSeriesOpening, type BookDetailParams } from '../../../lib/discover-book-opening';
 import EnlargeableBookCover from '../../../components/EnlargeableBookCover';
 import {publicBookCache,bookExtraKey} from '../../../lib/public-book-cache';
 import {hasLibraryMembership} from '../../../lib/library-membership';
@@ -19,7 +19,7 @@ import { normalizeBookGenres } from '../../../../supabase/functions/_shared/book
 import { cleanCatalogBookTitle, displayBookTitle, normalizeCatalogAuthor, isCatalogCollection, isCatalogSupplement, stripCatalogSeriesPosition } from '../../../../supabase/functions/_shared/book-edition-metadata';
 import { peekSeriesEdition } from '../../../lib/series-edition-cache';
 import { localCacheLog } from '../../../lib/cache-terminal-log';
-import { readNovoriSeriesBook } from '../../../lib/series-book-selection';
+import { readNovoriSeriesBook, resolveSearchBookForOpening } from '../../../lib/series-book-selection';
 import { rememberDiscoveryBookId } from '../../../lib/discovery-books';
 import { formatBookDescription, preserveBookDescription } from '../../../lib/book-description';
 import { getDisplayedReadingStatus, type ConfirmedReadingStatus } from '../../../lib/reading-status-display';
@@ -72,6 +72,9 @@ import {
 } from '../../../lib/google-books';
 import { supabase } from '../../../lib/supabase';
 import {
+  type GoogleBookSearchItem,
+  getNovoriSearchBookIsbn,
+  getNovoriSearchBookCover,
   resolveHardcoverRating,
   type ResolvedHardcoverRating,
   searchNovoriBookWorkMetadata,
@@ -1151,8 +1154,57 @@ function SeriesBookOpeningRoute({params}: {params: BookDetailParams}) {
   }}/>;
 }
 
+function SearchBookOpeningRoute({ params }: { params: BookDetailParams }) {
+  const router = useRouter();
+  const [candidate] = useState(() => readSearchOpening(params.searchOpeningKey ?? ''));
+  const [book, setBook] = useState<GoogleBookSearchItem | null>(null);
+  const [failed, setFailed] = useState(!candidate);
+  const [attempt, setAttempt] = useState(0);
+  const onBack = () => router.canGoBack() ? router.back() : router.replace('/(tabs)/discover');
+
+  useEffect(() => {
+    if (!candidate) return;
+    let active = true;
+    void resolveSearchBookForOpening(candidate).then(result => {
+      if (active) setBook(result);
+    }, () => {
+      if (active) setFailed(true);
+    });
+    return () => { active = false; };
+  }, [attempt, candidate]);
+
+  if (!book) return <BookDetailLoading
+    title={params.clickedTitle} authors={openingAuthors(params.clickedAuthors)} onBack={onBack}
+    cover={{googleBookId:params.id,existingCoverUrl:params.coverUrl}}
+    retryEdition={failed ? () => {
+      if (!candidate) { onBack(); return; }
+      setFailed(false);
+      setAttempt(value => value + 1);
+    } : undefined}
+  />;
+
+  const series = book.novoriWork?.series;
+  const opening: BookDetailParams = {
+    id:book.id, source:params.source,
+    coverUrl:series && !book.novoriWork?.resolvedSeriesEdition ? undefined : getNovoriSearchBookCover(book) ?? undefined,
+    clickedTitle:book.volumeInfo.title ?? params.clickedTitle,
+    clickedSubtitle:book.volumeInfo.subtitle,
+    clickedAuthors:JSON.stringify(book.volumeInfo.authors ?? []),
+    clickedIsbn:getNovoriSearchBookIsbn(book) ?? undefined,
+    clickedRating:book.novoriWork?.hardcoverRating?.toString(),
+    clickedRatingsCount:book.novoriWork?.hardcoverRatingsCount?.toString(),
+    ...searchSeriesOpening(series),
+  };
+  return series
+    ? <SeriesBookOpeningRoute key={opening.id} params={opening}/>
+    : <BookDetailsScreen key={opening.id} params={opening}/>;
+}
+
 export default function BookDetailsRoute() {
   const params = useLocalSearchParams<BookDetailParams>();
+  if (typeof params.searchOpeningKey === 'string' && params.clickedTitle) {
+    return <SearchBookOpeningRoute key={params.searchOpeningKey} params={params}/>;
+  }
   if (typeof params.id === 'string' && /^hc_series_[1-9]\d*$/.test(params.id) && params.seriesPreviewName && params.clickedTitle) {
     return <SeriesBookOpeningRoute key={params.id} params={params} />;
   }
@@ -1723,19 +1775,12 @@ function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId,
           } catch (
             ratingError
           ) {
-            console.error(
-              'Could not load Hardcover rating:',
-              ratingError
-            );
-
-            if (!active) return;
-            setHardcoverRating(
-              null
-            );
-
-            setHardcoverRatingsCount(
-              null
-            );
+            // Ratings are optional. Let a transient error remain retryable
+            // and keep any rating already supplied by the opening card.
+            if (active && __DEV__) {
+              const status = (ratingError as { context?: { status?: number } } | null)?.context?.status;
+              console.info('[Novori] Hardcover ratings temporarily unavailable.', { status });
+            }
           } finally {
             if (active) setHardcoverRatingLoading(
               false

@@ -25,8 +25,8 @@ test('tapping the rendered search card keeps its verified edition ID and does no
  expect(open).toHaveBeenCalledWith('nv_verified', expect.objectContaining({ canonicalizeWork: false, title: 'Catching Fire', isbn: '9780439023498', coverUrl: 'https://art/catching-fire.jpg', rating: 4.29, ratingsCount: 7348 }));
 });
 
-test('Discover and the author page open the same verified series member with its work rating', () => {
- const { searchSeriesOpening } = require('../src/lib/discover-book-opening');
+test('Discover and the author page share the verified series route and defer an early tap', () => {
+ const { readSearchOpening, searchResultOpening, searchSeriesOpening } = require('../src/lib/discover-book-opening');
  const discover = fs.readFileSync(path.join(__dirname, '../src/app/(tabs)/discover.tsx'), 'utf8');
  const author = fs.readFileSync(path.join(__dirname, '../src/app/author/[name].tsx'), 'utf8');
  const cardStart = discover.indexOf('const DiscoverBookCard = memo(');
@@ -40,7 +40,7 @@ test('Discover and the author page open the same verified series member with its
  }).outputText;
  const router = { push:jest.fn() };
  const common = {
-  router, searchSeriesOpening, getNovoriSearchBookCover: () => 'https://covers/unverified',
+  router, searchResultOpening, searchSeriesOpening, getNovoriSearchBookCover: () => 'https://covers/unverified',
   getNovoriSearchBookIsbn: () => '9781250318572',
  };
  const discovery = {};
@@ -69,5 +69,15 @@ test('Discover and the author page open the same verified series member with its
     clickedTitle:title,clickedRating:'4.39',clickedRatingsCount:'3512',
   }});
   expect(route.params).not.toHaveProperty('coverUrl');
+ }
+ const preview = {
+   ...book, novoriWork:undefined, novoriSearch:{pendingKey:'pending:search',verifySeries:true},
+ };
+ discovery.Card({item:preview,styles:{},goldColor:'#b09050',onOpenBook:discovery.openBook}).props.onPress();
+ catalog.openBook({book:preview,rating:null,ratingsCount:null});
+ for (const [route] of router.push.mock.calls.slice(-2)) {
+   expect(route.params).toMatchObject({clickedTitle:title,searchOpeningKey:expect.any(String)});
+   expect(readSearchOpening(route.params.searchOpeningKey)).toBe(preview);
+   expect(route.params).not.toHaveProperty('seriesLookupId');
  }
 });

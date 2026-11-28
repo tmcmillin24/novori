@@ -85,7 +85,7 @@ export function useBookSearchResults(visible: boolean, query: string, mode?: 'au
 
     async function select(book: GoogleBookSearchItem, choose: ChooseResult) {
       if (!active || view.selectingBookId) return;
-      if (!book.novoriWork?.series) {
+      if (!book.novoriWork?.series && !book.novoriSearch) {
         void choose(book);
         return;
       }
