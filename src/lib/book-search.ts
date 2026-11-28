@@ -3,7 +3,8 @@ import { normalizeBookGenres } from '../../supabase/functions/_shared/book-genre
 import { bookWorkDetails, fillMissingBookSynopsis } from './book-work-details';
 import { createBookReadCache } from './book-read-cache';
 import { rememberBookPublications } from './book-publication';
-import { normalizeIsbnDbEdition, cleanCatalogBookTitle, stripCatalogSeriesPosition, displayBookTitle, audioEditionPenalty, validPublicationDate, isCatalogCollection, isCatalogSupplement } from '../../supabase/functions/_shared/book-edition-metadata';
+import { normalizeIsbnDbEdition, cleanCatalogBookTitle, stripCatalogSeriesPosition, displayBookTitle, audioEditionPenalty, validPublicationDate, normalizeCatalogAuthor, isCatalogAdaptation, isCatalogCollection, isCatalogSupplement } from '../../supabase/functions/_shared/book-edition-metadata';
+import { isEnglishBookLanguage } from '../../supabase/functions/_shared/book-language';
 import { getCanonicalBookCover, getCanonicalBookCoverRevision, publishCatalogCovers, resolveCanonicalBookCover } from './canonical-book-covers';
 import { supabase } from './supabase';
 import { fetchGoogleBooksJson } from './google-books';
@@ -16,7 +17,7 @@ export type GoogleBookSearchItem = {
   novoriDetails?: { bookId: string; isbns: string[] };
   novoriPublication?: { title: string; authors?: string[]; releaseDate?: string | null };
   id: string;
-  source?: { provider?: string };
+  source?: { provider?: string; isbn13?: string };
   novoriEdition?: { binding?: string; format?: string; originalTitle?: string };
   novoriWork?: {
     key: string;
@@ -29,6 +30,8 @@ export type GoogleBookSearchItem = {
     hardcoverUsersCount?: number | null;
     hardcoverReviewsCount?: number | null;
     canonicalCoverUrl?: string | null;
+    hardcoverBookId?: number;
+    preferredEdition?: boolean;
   };
   volumeInfo: {
     title?: string;
@@ -88,10 +91,15 @@ export function getNovoriSearchBookIsbn(
         identifier.type ===
         'ISBN_10'
     )?.identifier ??
-    book.novoriWork
-      ?.isbns?.[0] ??
+    book.source?.isbn13 ??
+    (book.novoriWork?.hardcoverBookId ? null : book.novoriWork?.isbns?.[0]) ??
     null
   );
+}
+
+/** The author card may represent another already selected printing of the same verified work. */
+export function searchBookIncludesEdition(book: GoogleBookSearchItem, editionId: string) {
+  return book.id === editionId || Boolean(book.novoriWork?.hardcoverBookId && book.novoriWork.googleBookIds.includes(editionId));
 }
 
 export function getNovoriSearchBookCover(
@@ -159,7 +167,7 @@ async function fetchSharedGoogleBooksSearch(
   >(
     `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(
       searchTerm
-    )}&startIndex=${startIndex}&maxResults=40&printType=books&projection=full`
+    )}&startIndex=${startIndex}&maxResults=${BOOK_SEARCH_PAGE_SIZE}&printType=books&projection=full`
   );
 }
 
@@ -235,7 +243,7 @@ async function attachCatalogSearchCovers(
       book.volumeInfo.categories = normalizeBookGenres(detail?.genres?.length ? detail.genres : book.volumeInfo.categories);
       if (Number.isSafeInteger(detail?.reviewsCount) && detail.reviewsCount >= 0) {
         book.novoriCatalog = {reviewsCount: detail.reviewsCount};
-        if (book.novoriWork) book.novoriWork.hardcoverReviewsCount = detail.reviewsCount;
+        if (book.novoriWork) book.novoriWork.hardcoverReviewsCount ??= detail.reviewsCount;
       }
       if (publications[book.id]) book.novoriPublication = publications[book.id];
     }
@@ -280,8 +288,10 @@ type HardcoverSearchPopularityResponse = {
       ratingsCount?: number | null;
       reviewsCount?: number | null;
       hardcoverBookId?: number;
+      work?: { title: string; isbns: string[] };
     }
   >;
+  catalogEditions?: Record<string, GoogleBookSearchItem>;
   error?: string;
 };
 
@@ -1068,7 +1078,6 @@ function getBookIsbns(
     );
 }
 
-const failedPopularityReads = new WeakSet<object>();
 const incompleteSearchResults = new WeakSet<object>();
 
 async function getHardcoverPopularity(
@@ -1087,6 +1096,7 @@ async function getHardcoverPopularity(
           authors: book.volumeInfo.authors ?? [],
           isbns: [...new Set([...(book.novoriWork?.isbns ?? []), ...getBookIsbns(book)])],
           ...(title !== editionTitle ? { seriesLabelAlias: true } : {}),
+          ...(useAuthorWorkTitle && canResolveCatalogWork(book) ? { resolveWork: true } : {}),
         };
       })
       .filter(
@@ -1099,17 +1109,9 @@ async function getHardcoverPopularity(
               0
       );
 
-  if (
-    preparedBooks.length ===
-    0
-  ) {
-    return {};
-  }
-
-  let incomplete = false;
-  const mergedPopularity:
-    HardcoverSearchPopularityResponse['popularity'] =
-    {};
+  let complete = true;
+  const popularity: NonNullable<HardcoverSearchPopularityResponse['popularity']> = {};
+  const catalogEditions: NonNullable<HardcoverSearchPopularityResponse['catalogEditions']> = {};
 
   const batches:
     typeof preparedBooks[] =
@@ -1146,41 +1148,24 @@ async function getHardcoverPopularity(
               books:
                 batch,
               allowTitleFallback,
+              ...(useAuthorWorkTitle ? { resolveWorks: true } : {}),
             },
           }
         );
 
-      if (
-        functionError
-      ) {
-        incomplete = true;
+      const response = data as HardcoverSearchPopularityResponse | null;
+      if (functionError || response?.error || !response?.popularity) {
+        complete = false;
         continue;
       }
-
-      const response =
-        data as
-          HardcoverSearchPopularityResponse;
-
-      if (
-        response?.error || !response?.popularity
-      ) {
-        incomplete = true;
-        continue;
-      }
-
-      Object.assign(
-        mergedPopularity,
-        response?.popularity ??
-        {}
-      );
+      Object.assign(popularity, response.popularity);
+      Object.assign(catalogEditions, response.catalogEditions);
     } catch {
-      incomplete = true;
-      // Preserve any successfully resolved batches.
+      complete = false;
     }
   }
 
-  if (incomplete) failedPopularityReads.add(mergedPopularity);
-  return mergedPopularity;
+  return { popularity, catalogEditions, complete };
 }
 
 function compareBookPopularity(
@@ -1189,8 +1174,10 @@ function compareBookPopularity(
   hardcoverPopularity: Record<string, { usersCount: number; rating: number | null; reviewsCount?: number | null }>
 ) {
   const left = hardcoverPopularity[a.id], right = hardcoverPopularity[b.id];
-  return (right?.usersCount ?? 0) - (left?.usersCount ?? 0)
-    || (right?.reviewsCount ?? 0) - (left?.reviewsCount ?? 0);
+  return (right?.usersCount ?? b.novoriWork?.hardcoverUsersCount ?? 0) -
+    (left?.usersCount ?? a.novoriWork?.hardcoverUsersCount ?? 0) ||
+    (right?.reviewsCount ?? b.novoriWork?.hardcoverReviewsCount ?? 0) -
+    (left?.reviewsCount ?? a.novoriWork?.hardcoverReviewsCount ?? 0);
 }
 
 function matchesTitleAndAuthorQuery(book: GoogleBookSearchItem, normalizedQuery: string) {
@@ -1365,9 +1352,7 @@ function getAuthorSearchRelevance(
     const author of authors
   ) {
     const normalizedAuthor =
-      normalizeTitle(
-        author
-      );
+      normalizeTitle(normalizeCatalogAuthor(author));
 
     if (
       !normalizedAuthor
@@ -1376,8 +1361,8 @@ function getAuthorSearchRelevance(
     }
 
     if (
-      normalizedAuthor ===
-      normalizedQuery
+      normalizedAuthor === normalizedQuery ||
+      normalizedAuthor.replace(/\s/g, '') === normalizedQuery.replace(/\s/g, '')
     ) {
       best =
         Math.max(
@@ -1492,44 +1477,104 @@ function searchProductTier(book: GoogleBookSearchItem) {
   return isLikelyCollectionTitle(book) ? 2 : Number(isLikelyDerivativeTitle(book));
 }
 
-// Author catalogs can verify that an explicit series-position label is an edition alias.
-function authorCatalogTitle(book: GoogleBookSearchItem) {
-  const title = book.volumeInfo.title ?? '';
-  if (searchProductTier(book) || isGraphicAdaptation(book)) return title;
-  return stripCatalogSeriesPosition(title);
+function canResolveCatalogWork(book: GoogleBookSearchItem) {
+  return !searchProductTier(book) && !isCatalogAdaptation(book) &&
+    !audioEditionPenalty(book) && Boolean(book.volumeInfo.authors?.length);
 }
 
-function mergeAuthorCatalogWorks(
-  books: GoogleBookSearchItem[],
-  popularity: NonNullable<HardcoverSearchPopularityResponse['popularity']>,
+function authorCatalogTitle(book: GoogleBookSearchItem) {
+  const title = book.volumeInfo.title ?? '';
+  return canResolveCatalogWork(book) ? stripCatalogSeriesPosition(title) : title;
+}
+
+function applySearchWork(
+  book: GoogleBookSearchItem,
+  counts: NonNullable<HardcoverSearchPopularityResponse['popularity']>[string] | undefined,
+  cachedEdition: GoogleBookSearchItem | undefined,
 ) {
-  const works = new Map<string, {book: GoogleBookSearchItem; plainTitle: boolean}>();
+  const work = book.novoriWork;
+  if (!work || !canResolveCatalogWork(book)) return book;
+  const title = authorCatalogTitle(book);
+  const id = counts?.hardcoverBookId;
+  const knownId = typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+  const workTitle = counts?.work?.title?.trim();
+  const knownTitle = knownId && workTitle && getCanonicalWorkTitle(workTitle) === getCanonicalWorkTitle(title)
+    ? workTitle : title;
+  const verifiedIsbns = new Set((counts?.work?.isbns ?? []).map(normalizeSearchIsbn).filter(Boolean));
+  // A verified work can point to a better reading edition. Its selected ID,
+  // ISBN, format and cover remain from the same edition.
+  const candidate = cachedEdition && /^[\w-]{1,200}$/.test(cachedEdition.id ?? '') &&
+    Boolean(cachedEdition.volumeInfo?.title) && isEnglishBookLanguage(cachedEdition.volumeInfo.language) &&
+    canResolveCatalogWork(cachedEdition) &&
+    getCanonicalWorkTitle(authorCatalogTitle(cachedEdition)) === getCanonicalWorkTitle(knownTitle) &&
+    (book.volumeInfo.authors ?? []).some(author => cachedEdition.volumeInfo.authors?.some(name =>
+      normalizeTitle(normalizeCatalogAuthor(author)) === normalizeTitle(normalizeCatalogAuthor(name)))) &&
+    [...getBookIsbns(cachedEdition), cachedEdition.source?.isbn13 ?? '']
+      .some(isbn => verifiedIsbns.has(normalizeSearchIsbn(isbn))) ? cachedEdition : undefined;
+  const edition = knownId && candidate && candidate.id !== book.id ? candidate : book;
+  const originalTitle = edition.volumeInfo.title;
+  const displayed = displayBookTitle(knownTitle);
+  return {
+    ...edition,
+    novoriEdition: edition.novoriEdition ?? (originalTitle !== displayed ? { originalTitle } : undefined),
+    novoriWork: {
+      ...work,
+      ...(knownId ? { hardcoverBookId: knownId, key: `hardcover:${knownId}` } : {}),
+      canonicalTitle: getCanonicalWorkTitle(knownTitle),
+      preferredEdition: edition !== book,
+      googleBookIds: [...new Set([...work.googleBookIds, edition.id])],
+      isbns: [...new Set([...work.isbns, ...(counts?.work?.isbns ?? []), ...getBookIsbns(edition)])],
+    },
+    volumeInfo: { ...edition.volumeInfo, title: displayed },
+  };
+}
+
+function preferredSearchEdition(a: GoogleBookSearchItem, b: GoogleBookSearchItem) {
+  const aPreferred = a.novoriWork?.preferredEdition === true;
+  const bPreferred = b.novoriWork?.preferredEdition === true;
+  if (aPreferred !== bPreferred) return bPreferred ? b : a;
+  const hasLabel = (book: GoogleBookSearchItem) => {
+    const original = book.novoriEdition?.originalTitle ?? book.volumeInfo.title ?? '';
+    return stripCatalogSeriesPosition(original) !== original;
+  };
+  return hasLabel(a) && !hasLabel(b) ? b : a;
+}
+
+function mergeAuthorSearchBooks(books: GoogleBookSearchItem[]) {
+  const verified = new Map<number, GoogleBookSearchItem>();
+  const unverified = new Map<string, GoogleBookSearchItem>();
   for (const book of books) {
     const work = book.novoriWork;
-    const hardcoverId = popularity[book.id]?.hardcoverBookId;
-    const title = authorCatalogTitle(book);
-    const plainTitle = title === book.volumeInfo.title;
-    const display = plainTitle ? book : {...book, volumeInfo: {...book.volumeInfo, title: displayBookTitle(title)}};
-    if (!work || typeof hardcoverId !== 'number' || !Number.isSafeInteger(hardcoverId) || hardcoverId < 1 ||
-        searchProductTier(book) || isGraphicAdaptation(book)) {
-      works.set(book.id, {book: display, plainTitle});
+    if (!work?.hardcoverBookId) {
+      unverified.set(book.id, book);
       continue;
     }
-    const key = `hardcover:${hardcoverId}`;
-    const previous = works.get(key);
-    if (!previous) {
-      works.set(key, {book: display, plainTitle});
+    const previous = verified.get(work.hardcoverBookId);
+    if (!previous?.novoriWork) {
+      verified.set(work.hardcoverBookId, book);
       continue;
     }
-    const previousWork = previous.book.novoriWork!;
-    const better = plainTitle && !previous.plainTitle ? {book: display, plainTitle} : previous;
-    works.set(key, {...better, book: {...better.book, novoriWork: {
-      ...better.book.novoriWork!,
-      googleBookIds: [...new Set([...previousWork.googleBookIds, ...work.googleBookIds])],
-      isbns: [...new Set([...previousWork.isbns, ...work.isbns])],
-    }}});
+    const better = preferredSearchEdition(previous, book);
+    const alternate = (better === book ? previous.novoriWork : work);
+    verified.set(work.hardcoverBookId, {
+      ...better,
+      novoriWork: {
+        ...better.novoriWork!,
+        hardcoverUsersCount: Math.max(previous.novoriWork.hardcoverUsersCount ?? 0, work.hardcoverUsersCount ?? 0),
+        hardcoverRating: better.novoriWork?.hardcoverRating ?? alternate.hardcoverRating,
+        hardcoverRatingsCount: better.novoriWork?.hardcoverRatingsCount ?? alternate.hardcoverRatingsCount,
+        hardcoverReviewsCount: better.novoriWork?.hardcoverReviewsCount ?? alternate.hardcoverReviewsCount,
+        googleBookIds: [...new Set([...previous.novoriWork.googleBookIds, ...work.googleBookIds])],
+        isbns: [...new Set([...previous.novoriWork.isbns, ...work.isbns])],
+      },
+    });
   }
-  return Array.from(works.values(), entry => entry.book);
+
+  const knownEditions = new Set([...verified.values()].flatMap(book => book.novoriWork?.googleBookIds ?? [book.id]));
+  return [
+    ...verified.values(),
+    ...[...unverified.values()].filter(book => !knownEditions.has(book.id)),
+  ];
 }
 
 function resultProductTier(book: GoogleBookSearchItem, collectionRequested: boolean) {
@@ -1541,6 +1586,26 @@ function resultProductTier(book: GoogleBookSearchItem, collectionRequested: bool
 export function prioritizeBookSearchProducts(books: GoogleBookSearchItem[], query: string) {
   const collectionRequested = hasCollectionSearchIntent(normalizeTitle(query));
   return [...books].sort((a, b) => resultProductTier(a, collectionRequested) - resultProductTier(b, collectionRequested));
+}
+
+export function mergeBookSearchPages(
+  books: GoogleBookSearchItem[],
+  more: GoogleBookSearchItem[],
+  query: string,
+  mode?: 'author',
+) {
+  const page = searchPages.get(searchPagesKey(query, mode));
+  if (mode === 'author' || page?.author) {
+    return sortAuthorSearchResults(mergeAuthorSearchBooks([...books, ...more]), query, mode === 'author' || page?.exactAuthor === true);
+  }
+  const seen = new Set(books.map(book => book.novoriWork?.key ?? book.id));
+  const next = more.filter(book => {
+    const key = book.novoriWork?.key ?? book.id;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return prioritizeBookSearchProducts([...books, ...next], query);
 }
 
 function sortTitleSearchResults(
@@ -1605,66 +1670,16 @@ function sortTitleSearchResults(
 }
 
 function sortAuthorSearchResults(
-  books:
-    GoogleBookSearchItem[],
+  books: GoogleBookSearchItem[],
   searchTerm: string,
-  hardcoverPopularity: Record<
-    string,
-    {
-      usersCount: number;
-      rating: number | null;
-    }
-  >
+  exactAuthor: boolean,
 ) {
-  const normalizedQuery =
-    normalizeTitle(
-      searchTerm
-    );
-
-  return [
-    ...books,
-  ]
-    .filter(
-      (book) =>
-        getAuthorSearchRelevance(
-          book,
-          normalizedQuery
-        ) >
-        0
-    )
-    .sort(
-      (
-        a,
-        b
-      ) => {
-        const tierDifference = searchProductTier(a) - searchProductTier(b);
-        if (tierDifference) return tierDifference;
-        const popularityDifference = compareBookPopularity(a, b, hardcoverPopularity);
-        if (popularityDifference) return popularityDifference;
-        const relevanceDifference =
-          getAuthorSearchRelevance(
-            b,
-            normalizedQuery
-          ) -
-          getAuthorSearchRelevance(
-            a,
-            normalizedQuery
-          );
-
-        if (
-          relevanceDifference !==
-          0
-        ) {
-          return relevanceDifference;
-        }
-
-        return compareBookPopularity(
-          a,
-          b,
-          hardcoverPopularity
-        );
-      }
-    );
+  const query = normalizeTitle(searchTerm);
+  return books.map(book => ({ book, relevance: getAuthorSearchRelevance(book, query) }))
+    .filter(row => row.relevance >= (exactAuthor ? 400 : 1))
+    .sort((a, b) => searchProductTier(a.book) - searchProductTier(b.book) ||
+      compareBookPopularity(a.book, b.book, {}) || b.relevance - a.relevance || a.book.id.localeCompare(b.book.id))
+    .map(row => row.book);
 }
 
 function getCanonicalWorkTitle(
@@ -2616,7 +2631,7 @@ function collapseDuplicateEditions(
       );
 
     if (
-      !isGraphicAdaptation(book) &&
+      !preferPlainAuthorTitle && !isGraphicAdaptation(book) &&
       titleStem &&
       titleStem !==
         canonicalTitle &&
@@ -2857,51 +2872,6 @@ function collapseDuplicateEditions(
   return representativeBooks;
 }
 
-async function attachCanonicalHardcoverRatings(
-  books: GoogleBookSearchItem[]
-) {
-  if (
-    books.length ===
-    0
-  ) {
-    return books;
-  }
-
-  const popularity =
-    await getHardcoverPopularity(
-      books,
-      true
-    );
-
-  return books.map(
-    (
-      book
-    ) => {
-      const resolved =
-        popularity[
-          book.id
-        ];
-
-      if (
-        book.novoriWork
-      ) {
-        book.novoriWork = {
-          ...book.novoriWork,
-          hardcoverReviewsCount: resolved?.reviewsCount ?? book.novoriWork.hardcoverReviewsCount ?? null,
-          hardcoverRating:
-            resolved?.rating ??
-            null,
-          hardcoverRatingsCount:
-            resolved?.ratingsCount ??
-            null,
-        };
-      }
-
-      return book;
-    }
-  );
-}
-
 function mergeGoogleBookResults(
   ...groups:
     GoogleBookSearchItem[][]
@@ -3074,15 +3044,18 @@ function getAmbiguousTitleBooks(books: GoogleBookSearchItem[]) {
 }
 
 const searchQueryKey = (term: string) => term.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
-const searchPageTotals = new Map<string, number>();
-export function hasMoreBookSearchResults(term: string, startIndex: number) {
- return startIndex < Math.min(searchPageTotals.get(searchQueryKey(term)) ?? 0, 1000);
+export const BOOK_SEARCH_PAGE_SIZE = 40;
+const searchPagesKey = (term: string, mode?: 'author') => `${mode ?? 'auto'}:${searchQueryKey(term)}`;
+const searchPages = new Map<string, { total: number; author: boolean; exactAuthor: boolean }>();
+export function hasMoreBookSearchResults(term: string, startIndex: number, mode?: 'author') {
+  const total = searchPages.get(searchPagesKey(term, mode))?.total ?? 0;
+  return startIndex <= 1000 && startIndex < total;
 }
 
 const readCompletedSearch = createBookReadCache<GoogleBookSearchItem[]>();
 
 const completedSearchKey = (term: string, offset: number, mode?: 'author') =>
-  `${mode ?? 'auto'}:${searchQueryKey(term)}:${offset}`;
+  `${searchPagesKey(term, mode)}:${offset}`;
 
 export function peekNovoriBookSearch(title: string) {
   return readCompletedSearch.peek(completedSearchKey(title, 0));
@@ -3106,10 +3079,12 @@ export function searchNovoriBookWorkMetadata(title: string) {
 async function loadNovoriBooks(searchTerm: string, startIndex = 0, mode?: 'author', onProgress?: (books: GoogleBookSearchItem[]) => void, metadataOnly = false) {
   const startedAt = Date.now();
   const timing = (stage: string) => { if (typeof __DEV__ !== 'undefined' && __DEV__) console.info('[Novori book search timing]', { stage, elapsedMs: Date.now() - startedAt, startIndex }); };
-  const response =
-    await fetchSharedGoogleBooksSearch(
-      mode === 'author' ? `inauthor:"${searchTerm.trim()}"` : searchTerm, startIndex
-    );
+  const pagesKey = searchPagesKey(searchTerm, mode);
+  const priorPage = startIndex > 0 ? searchPages.get(pagesKey) : undefined;
+  const authorMode = mode === 'author' || priorPage?.author === true;
+  const response = await fetchSharedGoogleBooksSearch(
+    mode === 'author' ? `inauthor:"${searchTerm.trim()}"` : searchTerm, startIndex,
+  );
 
   if (
     !response.ok ||
@@ -3121,8 +3096,6 @@ async function loadNovoriBooks(searchTerm: string, startIndex = 0, mode?: 'autho
   }
 
   timing('provider-results');
-  searchPageTotals.set(searchQueryKey(searchTerm), response.data.totalItems ?? (startIndex + (response.data.items?.length ?? 0)));
-  while (searchPageTotals.size > 150) searchPageTotals.delete(searchPageTotals.keys().next().value!);
   let initialResults: GoogleBookSearchItem[] =
     (response.data.items ?? []).map(normalizeIsbnDbEdition).map(book => ({ ...book, volumeInfo: { ...book.volumeInfo, title: book.volumeInfo.title ? displayBookTitle(book.volumeInfo.title) : undefined } }));
 
@@ -3233,8 +3206,17 @@ async function loadNovoriBooks(searchTerm: string, startIndex = 0, mode?: 'autho
       )
     );
 
-  let looksLikeAuthorSearch = mode === 'author' ||
-    strongestAuthorMatch > strongestTitleMatch;
+  const looksLikeAuthorSearch = authorMode ||
+    (priorPage === undefined && !looksLikeIsbnSearch && strongestAuthorMatch > strongestTitleMatch);
+  const exactAuthor = mode === 'author' || priorPage?.exactAuthor === true || strongestAuthorMatch === 400;
+  if (!metadataOnly) {
+    searchPages.set(pagesKey, {
+      total: response.data.totalItems ?? startIndex + (response.data.items?.length ?? 0),
+      author: looksLikeAuthorSearch,
+      exactAuthor,
+    });
+    while (searchPages.size > 150) searchPages.delete(searchPages.keys().next().value!);
+  }
 
   if (
     initialResults.length ===
@@ -3294,77 +3276,35 @@ async function loadNovoriBooks(searchTerm: string, startIndex = 0, mode?: 'autho
   const rankedResults = [...qualityFilteredResults, ...supplements].filter(book => !audioEditionPenalty(book));
   const sorted =
     looksLikeAuthorSearch
-      ? sortAuthorSearchResults(
-          rankedResults,
-          searchTerm,
-          {}
-        )
+      ? sortAuthorSearchResults(rankedResults, searchTerm, exactAuthor)
       : sortTitleSearchResults(
           rankedResults,
           searchTerm,
           {}
         );
 
-  const collapsed = collapseDuplicateEditions(sorted, searchTerm, {}, mode === 'author');
+  const collapsed = collapseDuplicateEditions(sorted, searchTerm, {}, looksLikeAuthorSearch);
 
   if (metadataOnly) return collapsed;
 
-  // Reuse the existing cached, quota-controlled popularity endpoint. A single
-  // result still needs rating metadata. Provider failures keep usable catalog results.
-  const ratingMetadata = getHardcoverPopularity(collapsed, true, mode === 'author');
+  const metadata = getHardcoverPopularity(collapsed, true, looksLikeAuthorSearch);
 
-  await Promise.all(
-    collapsed.map(
-      async (
-        representative
-      ) => {
-        const work =
-          representative
-            .novoriWork;
+  async function loadCovers(books: GoogleBookSearchItem[]) {
+    for (const book of books) {
+      if (book.novoriWork) book.novoriWork.canonicalCoverUrl = getBestEligibleGoogleWorkCover([book]);
+    }
+    await attachCatalogSearchCovers(books);
+    timing('catalog-covers-ready');
+  }
 
-        if (
-          !work
-        ) {
-          return;
-        }
+  // Title search keeps its cover-ready preview. An author row is published
+  // only after its work and reading edition have been chosen.
+  if (!looksLikeAuthorSearch) {
+    await loadCovers(collapsed);
+    if (collapsed.length) onProgress?.(collapsed);
+  }
 
-        const workIdSet =
-          new Set(
-            work.googleBookIds
-          );
-
-        const siblingEditions =
-          initialResults.filter(
-            (
-              candidate
-            ) =>
-              workIdSet.has(
-                candidate.id
-              )
-          );
-
-        const canonicalGoogleCover =
-          getBestEligibleGoogleWorkCover(
-            [representative]
-          );
-
-        representative.novoriWork = {
-          ...work,
-          canonicalCoverUrl:
-            canonicalGoogleCover,
-        };
-      }
-    )
-  );
-
-  await attachCatalogSearchCovers(
-    collapsed
-  );
-
-  timing('catalog-covers-ready');
-  if (collapsed.length) onProgress?.(collapsed);
-
-  const popularity: NonNullable<HardcoverSearchPopularityResponse['popularity']> = await ratingMetadata;
+  const { popularity, catalogEditions, complete } = await metadata;
   for (const book of collapsed) {
     const counts = popularity[book.id];
     if (!book.novoriWork) continue;
@@ -3375,12 +3315,19 @@ async function loadNovoriBooks(searchTerm: string, startIndex = 0, mode?: 'autho
       hardcoverReviewsCount: counts?.reviewsCount ?? book.novoriWork.hardcoverReviewsCount ?? null,
     };
   }
-  bookWorkDetails.remember(searchTerm, collapsed);
+
   const results = looksLikeAuthorSearch
-    ? sortAuthorSearchResults(mode === 'author' ? mergeAuthorCatalogWorks(collapsed, popularity) : collapsed, searchTerm, popularity)
+    ? sortAuthorSearchResults(mergeAuthorSearchBooks(collapsed.map(book =>
+        applySearchWork(book, popularity[book.id], catalogEditions[book.id]))), searchTerm, exactAuthor)
     : sortTitleSearchResults(collapsed, searchTerm, popularity);
+  if (looksLikeAuthorSearch) {
+    await loadCovers(results);
+    bookWorkDetails.rememberVerified(results);
+  } else {
+    bookWorkDetails.remember(searchTerm, collapsed);
+  }
   timing('ratings-ready');
-  if (failedPopularityReads.has(popularity)) incompleteSearchResults.add(results);
+  if (!complete) incompleteSearchResults.add(results);
   return results;
 }
 
@@ -3417,82 +3364,33 @@ export function compareAuthorBookPopularity(a: AuthorBookResult, b: AuthorBookRe
     || a.book.id.localeCompare(b.book.id);
 }
 
-export async function searchAuthorBooks(
-  authorName: string,
-  options?: {
-    excludeGoogleBookId?: string | null;
-    excludeTitle?: string | null;
-    onProgress?: (
-      results:
-        AuthorBookResult[]
-    ) => void;
-  }
-): Promise<AuthorBookResult[]> {
-  const cleanAuthor =
-    authorName.trim();
+type AuthorBookExclusion = { excludeGoogleBookId?: string | null; excludeTitle?: string | null };
 
-  if (!cleanAuthor) {
-    return [];
-  }
-
-  const collapsed = await searchNovoriBooks(cleanAuthor, 0, {mode:'author'});
-
-  const excludedWorkTitle =
-    getCanonicalWorkTitle(
-      options?.excludeTitle ??
-      undefined
-    );
-
-  const filtered =
-    collapsed.filter(
-      (
-        book
-      ) => {
-        if (
-          options?.excludeGoogleBookId &&
-          (
-            book.id ===
-              options.excludeGoogleBookId ||
-            book.novoriWork?.googleBookIds.includes(
-              options.excludeGoogleBookId
-            )
-          )
-        ) {
-          return false;
-        }
-
-        if (
-          excludedWorkTitle &&
-          getCanonicalWorkTitleForBook(
-            book
-          ) ===
-            excludedWorkTitle
-        ) {
-          return false;
-        }
-
-        return true;
-      }
-    );
-
-  const initialBooks: AuthorBookResult[] = filtered.map(book => ({
+export function authorBookResults(books: GoogleBookSearchItem[], options?: AuthorBookExclusion): AuthorBookResult[] {
+  const excludedTitle = getCanonicalWorkTitle(stripCatalogSeriesPosition(options?.excludeTitle ?? ''));
+  return books.filter(book => {
+    const excludedId = options?.excludeGoogleBookId;
+    if (excludedId && (book.id === excludedId || book.novoriWork?.googleBookIds.includes(excludedId))) return false;
+    return !excludedTitle || getCanonicalWorkTitleForBook(book) !== excludedTitle;
+  }).map(book => ({
     book,
     usersCount: book.novoriWork?.hardcoverUsersCount ?? 0,
-    ratingsCount: book.novoriWork?.hardcoverRatingsCount ?? book.volumeInfo.ratingsCount ?? null,
+    ratingsCount: book.novoriWork?.hardcoverRatingsCount ?? null,
     reviewsCount: book.novoriWork?.hardcoverReviewsCount ?? null,
-    rating: book.novoriWork?.hardcoverRating ?? book.volumeInfo.averageRating ?? null,
+    rating: book.novoriWork?.hardcoverRating ?? null,
   }));
-
-  options?.onProgress?.(
-    initialBooks
-  );
-
-  const resolvedBooks =
-    initialBooks;
-
-  return resolvedBooks.sort(compareAuthorBookPopularity);
 }
 
+export async function searchAuthorBooks(
+  authorName: string,
+  options?: AuthorBookExclusion & { onProgress?: (results: AuthorBookResult[]) => void },
+): Promise<AuthorBookResult[]> {
+  const name = authorName.trim();
+  if (!name) return [];
+  const results = authorBookResults(await searchNovoriBooks(name, 0, {mode: 'author'}), options);
+  options?.onProgress?.(results);
+  return results;
+}
 
 export type ResolvedGoogleBookRating = {
   averageRating: number;

@@ -1,4 +1,5 @@
-import { useAttachmentBookSearch } from '../hooks/use-attachment-book-search';
+import { useBookSearchResults } from '../hooks/use-book-search-results';
+import BookSearchPageFooter from '../components/BookSearchPageFooter';
 import { PostAttachmentControls, RemovablePostAttachment } from '../components/PostAttachmentControls';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams,useRouter } from 'expo-router';
@@ -98,8 +99,8 @@ export default function AskReadersScreen() {
 
   const [bookPickerVisible, setBookPickerVisible] = useState(false);
   const [bookQuery, setBookQuery] = useState('');
-  const {results:bookResults,busy:bookSearching,error:bookSearchError,submit:submitBookSearch}
-    = useAttachmentBookSearch(bookPickerVisible,bookQuery);
+  const {results:bookResults,busy:bookSearching,error:bookSearchError,submit:submitBookSearch,pagination:bookSearchPagination}
+    = useBookSearchResults(bookPickerVisible,bookQuery);
   const [publishing, setPublishing] = useState(false);
 
   useEffect(() => {
@@ -738,6 +739,7 @@ export default function AskReadersScreen() {
                 </Pressable>
               );
             })}
+            <BookSearchPageFooter {...bookSearchPagination}/>
           </ScrollView>
         </SafeAreaView>
       </Modal>

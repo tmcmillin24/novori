@@ -65,7 +65,10 @@ jest.mock('../src/lib/reading-updates', () => ({ publishReadingUpdate: jest.fn()
 jest.mock('../src/lib/book-stacks', () => ({ createBookStack: jest.fn(), updateBookStack: jest.fn(), deleteBookStack: jest.fn(), getBookStack: jest.fn(), saveBookStackSubmission: jest.fn() }));
 jest.mock('../src/lib/feed', () => ({ createPost: jest.fn(), updatePost: jest.fn(), getPostDetail: jest.fn() }));
 jest.mock('../src/lib/book-search', () => ({
-  searchNovoriBooks: jest.fn(), resolveHardcoverRating: jest.fn(),
+  BOOK_SEARCH_PAGE_SIZE: 40,
+  searchNovoriBooks: jest.fn(),
+  hasMoreBookSearchResults: () => false,
+  searchBookIncludesEdition: (book, editionId) => book.id === editionId,
   getNovoriSearchBookCover: (book) => `https://covers/${book.id}.jpg`,
 }));
 jest.mock('../src/lib/canonical-book-covers', () => ({ resolveCanonicalBookCover: ({ googleBookId }) => Promise.resolve(`https://covers/${googleBookId}.jpg`) }));

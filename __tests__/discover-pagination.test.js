@@ -1,9 +1,11 @@
 const fs=require('fs'),vm=require('vm'),ts=require('typescript');
+jest.mock('../src/lib/supabase', () => ({supabase: {}}));
+const { BOOK_SEARCH_PAGE_SIZE, mergeBookSearchPages } = require('../src/lib/book-search');
 function harness() {
  const source=fs.readFileSync(require('path').join(__dirname,'../src/app/(tabs)/discover.tsx'),'utf8');
  const start=source.indexOf('  async function loadMoreBooks()');
  const end=source.indexOf('  function searchImmediately()',start);
- const ctx={initialBookSearchPending:{current:null},loading:false,loadingBookPage:{current:false},visibleBookCount:10,books:Array.from({length:25},(_,i)=>({id:String(i)})),activeBookSearch:{current:'novel'},nextBookPage:{current:40},latestRequestRef:{current:1},hasMoreBookSearchResults:()=>true,searchNovoriBooks:jest.fn(async()=>[{id:'24'},{id:'new'}]),setLoadingMoreBooks:()=>{},exports:{}};
+ const ctx={BOOK_SEARCH_PAGE_SIZE,mergeBookSearchPages,initialBookSearchPending:{current:null},loading:false,loadingBookPage:{current:false},visibleBookCount:10,books:Array.from({length:25},(_,i)=>({id:String(i),volumeInfo:{}})),activeBookSearch:{current:'novel'},nextBookPage:{current:40},latestRequestRef:{current:1},hasMoreBookSearchResults:()=>true,searchNovoriBooks:jest.fn(async()=>[{id:'24',volumeInfo:{}},{id:'new',volumeInfo:{}}]),setLoadingMoreBooks:()=>{},exports:{}};
  ctx.setVisibleBookCount=fn=>{ctx.visibleBookCount=fn(ctx.visibleBookCount);};
  ctx.setBooks=fn=>{ctx.books=fn(ctx.books);};
  vm.runInNewContext(ts.transpileModule(source.slice(start,end)+'\nexports.loadMore=loadMoreBooks;',{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText,ctx);

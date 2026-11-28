@@ -89,3 +89,27 @@ test('preserves an untagged selected edition and recovers a synopsis available o
  expect(result).toEqual({...original, volumeInfo:{...original.volumeInfo, description:full.volumeInfo.description}});
  expect((await createBookWorkDetails(async () => [full]).resolve(original))).toEqual(result);
 });
+
+test('a verified author result can supply the work title and rating without changing a saved printing', async () => {
+ const original = book('saved-edition', 638);
+ original.volumeInfo.title = 'Dune: Book One of the Chronicles';
+ const representative = book('catalog-edition', 412);
+ representative.novoriWork = {
+  key: 'hardcover:72', canonicalTitle: 'dune', primaryAuthor: 'frank herbert',
+  hardcoverBookId: 72, googleBookIds: ['catalog-edition', 'saved-edition'], isbns: ['9780441172719'],
+  hardcoverRating: 4.4, hardcoverRatingsCount: 2800, canonicalCoverUrl: 'https://covers/canonical',
+ };
+ const search = jest.fn(async () => []);
+ const reader = createBookWorkDetails(search);
+ reader.rememberVerified([representative]);
+ const result = await reader.resolve(original);
+ expect(result).toMatchObject({id:'saved-edition',volumeInfo:{title:'Dune',pageCount:638},
+  novoriWork:{hardcoverBookId:72,hardcoverRating:4.4,hardcoverRatingsCount:2800}});
+ expect(result.volumeInfo.industryIdentifiers).toEqual(original.volumeInfo.industryIdentifiers);
+ expect(result.volumeInfo.imageLinks).toEqual(original.volumeInfo.imageLinks);
+ expect(result.novoriWork?.canonicalCoverUrl).toBeUndefined();
+ expect(search).not.toHaveBeenCalled();
+ expect(reader.peek({...original,id:'unlinked'})).toBeNull();
+ expect(reader.peek({...original,volumeInfo:{...original.volumeInfo,authors:['Another Author']}})).toBeNull();
+ expect(reader.peek({...original,volumeInfo:{...original.volumeInfo,subtitle:'Graphic Novel'}})).toBeNull();
+});

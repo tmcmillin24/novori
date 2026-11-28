@@ -34,13 +34,23 @@ export function cleanCatalogBookTitle(title: string) {
   .replace(/[\s:–—]+$/, '').trim() || title.trim();
 }
 
-/** Remove an explicit catalog label, including repeated series/volume metadata. */
+const catalogAdaptation = /\b(?:graphic novel|graphic adaptation|comic|manga|adaptation|abridged|dramatized|dramatised|audiobook|audio cd|summary|study guide|workbook|retelling)\b/i;
+
+export function isCatalogAdaptation(book: EditionBook) {
+  return catalogAdaptation.test([book.volumeInfo.title, book.volumeInfo.subtitle, book.novoriEdition?.originalTitle].filter(Boolean).join(' '));
+}
+
+/** Match explicit edition labels while retaining the rest of a work's title. */
 export function stripCatalogSeriesPosition(title: string) {
-  if (/\b(?:graphic novel|graphic adaptation|comic|manga|adaptation|abridged|dramatized|dramatised|audiobook|audio cd|summary|study guide|workbook)\b/i.test(title)) return title;
-  return title.replace(
-    /(?:\s+|\s*[:–—-]\s*|\s*[(\[]\s*)book\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+of\s+(?<series>[\p{L}\p{N}][^()[\]:\r\n]*?)(?:\s*\(\k<series>\s+\(\d+\)\))?[)\]]?\s*$/iu,
-    '',
-  ).trim() || title;
+  if (catalogAdaptation.test(title)) return title;
+  const position = '(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
+  const direct = new RegExp(
+    `(?:\\s*[:–—-]\\s*|\\s*[(\\[]\\s*|\\s+)book\\s+${position}\\s+of\\s+(?<series>[\\p{L}\\p{N}][^()[\\]:\\r\\n]*?)(?:\\s*\\(\\k<series>(?:\\s*[,–—-]?\\s*book\\s+${position}|\\s+\\(\\d+\\))\\))?[)\\]]?\\s*$`,
+    'iu',
+  );
+  const qualified = new RegExp(`\\s*[:–—]\\s*[\\p{L}\\p{N}][^()[\\]:\\r\\n]+[:–—]\\s*book\\s+${position}\\s*$`, 'iu');
+  const base = title.replace(direct, '').trim();
+  return base !== title.trim() ? base || title : title.replace(qualified, '').trim() || title;
 }
 
 /** Compare work titles without conflating adaptations, recordings or arbitrary subtitles. */

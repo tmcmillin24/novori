@@ -2,7 +2,7 @@ import { providerTrace } from '../_shared/provider-observability.ts';
 import { cleanCatalogBookTitle, stripCatalogSeriesPosition, catalogWorkTitleKey, normalizeCatalogAuthor } from '../_shared/book-edition-metadata.ts';
 import { cacheDigest, cachedHardcoverFetch, cachedProviderValue, createCacheAdmin, readProviderCache, requireReader, writeProviderCache, recordHit } from '../_shared/provider-cache.ts';
 import { claimApiCacheRefresh, waitForApiCacheFill } from '../_shared/api-cache-guard.ts';
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { readSearchSeriesMembers, readSearchWorkEditions } from '../_shared/author-search-catalog.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -16,6 +16,7 @@ type InputBook = {
   authors?: string[];
   isbns: string[];
   seriesLabelAlias?: true;
+  resolveWork?: true;
 };
 
 type HardcoverAuthor = {
@@ -37,16 +38,17 @@ type HardcoverBookCore = {
   reviews_count: number;
   users_count: number;
   canonical_id?: number | null;
+  compilation?: boolean;
   contributions?: HardcoverContribution[];
 };
 
+type EditionIsbns = { isbn_10: string | null; isbn_13: string | null };
 type HardcoverBook = HardcoverBookCore & {
-  canonical?: HardcoverBookCore | null;
-  editions?: {
-    isbn_10: string | null;
-    isbn_13: string | null;
-  }[];
+  canonical?: (HardcoverBookCore & { editions?: EditionIsbns[] }) | null;
+  editions?: EditionIsbns[];
 };
+
+type WorkMatch = HardcoverBookCore & { editionIsbns?: string[] };
 
 function normalizeText(
   value?: string | null
@@ -258,17 +260,14 @@ function resolveCanonicalBook(
   return book;
 }
 
-function chooseBestBook(
-  books: HardcoverBook[],
-  title: string,
-  authors: string[],
-  seriesLabelAlias = false,
-) {
-  const byCanonicalId =
-    new Map<
-      number,
-      HardcoverBookCore
-    >();
+function chooseBestBook(books: HardcoverBook[], input: InputBook, knownId?: number, titleOnly = false) {
+  const { title, authors = [], resolveWork, seriesLabelAlias } = input;
+  const allowSeriesLabel = resolveWork || seriesLabelAlias;
+  const byCanonicalId = new Map<number, WorkMatch>();
+  const authorKeys = new Set(authors.map(name => normalizeText(normalizeCatalogAuthor(name))));
+  const matchesAuthor = (book: HardcoverBookCore) => resolveWork
+    ? getAuthorNames(book).some(name => authorKeys.has(name))
+    : authorsMatch(authors, book);
 
   for (
     const book of
@@ -278,37 +277,26 @@ function chooseBestBook(
       (title && !titlesMatch(
         title,
         book.title,
-        seriesLabelAlias,
+        allowSeriesLabel,
       )) ||
-      !authorsMatch(
-        authors,
-        book
-      )
+      !matchesAuthor(book)
     ) {
       continue;
     }
 
-    const resolved =
-      resolveCanonicalBook(
-        book
-      );
+    const resolved = knownId === book.id ? book : resolveCanonicalBook(book);
 
-    if (
-      title && !titlesMatch(
-        title,
-        resolved.title,
-        seriesLabelAlias,
-      ) &&
-      resolved.id !==
-        book.id
-    ) {
-      continue;
-    }
+    if (resolveWork && (book.compilation || resolved.compilation || !matchesAuthor(resolved))) continue;
+    if (knownId && resolved.id !== knownId) continue;
+    if (title && resolved.id !== book.id && !titlesMatch(title, resolved.title, allowSeriesLabel)) continue;
 
-    const existing =
-      byCanonicalId.get(
-        resolved.id
-      );
+    const existing = byCanonicalId.get(resolved.id);
+    const editionIsbns = resolveWork ? [...new Set([
+      ...(existing?.editionIsbns ?? []),
+      ...(book.editions ?? []).flatMap(edition => [edition.isbn_13, edition.isbn_10].map(normalizeIsbn)),
+      ...(book.canonical?.editions ?? []).flatMap(edition => [edition.isbn_13, edition.isbn_10].map(normalizeIsbn)),
+      ...((book as WorkMatch).editionIsbns ?? []),
+    ].filter(Boolean))] : undefined;
 
     if (
       !existing ||
@@ -321,14 +309,20 @@ function chooseBestBook(
           0
         )
     ) {
-      byCanonicalId.set(
-        resolved.id,
-        resolved
-      );
+      byCanonicalId.set(resolved.id, { ...resolved, editionIsbns });
+    } else if (editionIsbns) {
+      existing.editionIsbns = editionIsbns;
     }
   }
 
-  return Array.from(byCanonicalId.values()).sort((a,b) =>
+  let candidates = [...byCanonicalId.values()];
+  if (resolveWork && !knownId && titleOnly && candidates.length > 1) {
+    // Prefer a single bare-title work over a publisher's labeled duplicate.
+    // Multiple distinct bare-title IDs are ambiguous without ISBN or series evidence.
+    candidates = candidates.filter(book => titlesMatch(title ?? '', book.title));
+    if (candidates.length !== 1) return undefined;
+  }
+  return candidates.sort((a,b) =>
     (b.users_count ?? 0) - (a.users_count ?? 0)
     || (b.reviews_count ?? 0) - (a.reviews_count ?? 0)
     || (b.ratings_count ?? 0) - (a.ratings_count ?? 0)
@@ -357,25 +351,34 @@ function parseSearchBooks(results: any): HardcoverBook[] {
   }).filter(Boolean);
 }
 
-type Popularity = { usersCount: number; rating: number | null; ratingsCount: number; reviewsCount: number; hardcoverBookId: number };
+type Popularity = {
+  usersCount: number;
+  rating: number | null;
+  ratingsCount: number | null;
+  reviewsCount: number | null;
+  hardcoverBookId: number;
+  work?: { title: string; isbns: string[]; seriesId?: number };
+};
 function cachedPopularity(row: any): Popularity | null {
   const value = row?.response_json;
   return value?.kind === 'book_popularity' ? value.value : value;
 }
 function toPopularity(best: HardcoverBookCore): Popularity {
-  const rating = best.rating == null ? null : Number(best.rating);
-  return { usersCount: Number(best.users_count ?? 0), rating: rating !== null && Number.isFinite(rating) ? rating : null,
-    ratingsCount: Number(best.ratings_count ?? 0), reviewsCount: Number(best.reviews_count ?? 0), hardcoverBookId: best.id };
+  const count = (value?: number | null) => value != null && Number.isSafeInteger(Number(value)) && Number(value) >= 0
+    ? Number(value) : null;
+  const rating = best.rating == null ? NaN : Number(best.rating);
+  return { usersCount: count(best.users_count) ?? 0, rating: rating >= 0 && rating <= 5 ? rating : null,
+    ratingsCount: count(best.ratings_count), reviewsCount: count(best.reviews_count), hardcoverBookId: best.id };
 }
 
-const bookFields = `
+const bookFields = (resolveWorks: boolean) => `
   id
   title
   rating
   ratings_count
   reviews_count
   users_count
-  canonical_id
+  canonical_id${resolveWorks ? '\n  compilation' : ''}
   contributions {
     author {
       name
@@ -391,7 +394,7 @@ const bookFields = `
     ratings_count
     reviews_count
     users_count
-    canonical_id
+    canonical_id${resolveWorks ? '\n    compilation\n    editions(limit: 16, order_by: { id: asc }) { isbn_10 isbn_13 }' : ''}
     contributions {
       author {
         name
@@ -416,28 +419,44 @@ Deno.serve(async request => {
     if (!token) throw new Error('Hardcover API token is not configured.');
     const body = await request.json();
     const allowTitleFallback = body?.allowTitleFallback === true;
-    const books = (Array.isArray(body?.books) ? body.books : []).slice(0, 40).map((book: any) => ({
+    const resolveWorks = body?.resolveWorks === true;
+    const books: InputBook[] = (Array.isArray(body?.books) ? body.books : []).slice(0, 40).map((book: any) => ({
       googleBookId: String(book?.googleBookId ?? ''), title: String(book?.title ?? '').trim(),
       authors: (Array.isArray(book?.authors) ? book.authors : []).filter((author: any) => typeof author === 'string' && author.trim()).map((author: string) => author.trim()),
       isbns: Array.from(new Set<string>((Array.isArray(book?.isbns) ? book.isbns : []).map(normalizeIsbn).filter(Boolean))),
       ...(book?.seriesLabelAlias === true ? { seriesLabelAlias: true as const } : {}),
+      ...(resolveWorks && book?.resolveWork === true && typeof book?.title === 'string' && book.title.trim() && Array.isArray(book.authors) && book.authors.length
+        ? { resolveWork: true as const } : {}),
     })).filter((book: InputBook) => book.googleBookId && (book.isbns.length || (allowTitleFallback && book.title)));
     if (!books.length) return respond({ popularity: {} });
     const provider = 'hardcover_popularity';
     let sourceExpiresAt = Infinity;
     const noteSource = (row: any) => { sourceExpiresAt = Math.min(sourceExpiresAt, Date.parse(row.expires_at)); };
     const freshMs = 86400000, staleMs = 3 * freshMs;
-    // Older work/batch entries can contain ratings for a provider box set
-    // mislabeled as its first novel. Rebuild popularity once with clean identities;
-    // ISBNdb response caches and all TTLs remain unchanged.
-    const prepared = await Promise.all(books.map(async (book: InputBook) => {
+    const workInputs = books.filter(book => book.resolveWork);
+    const seriesMatches = workInputs.length ? await readSearchSeriesMembers(admin, workInputs.map(book => ({
+      title: book.title ?? '', authors: book.authors ?? [], isbns: book.isbns.slice(0, 8),
+    }))).catch(() => []) : [];
+    const seriesByEditionId = new Map(workInputs.map((book, index) => [book.googleBookId, seriesMatches[index]]));
+    const prepared = await Promise.all(books.map(async book => {
       const identity = { title: canonicalizeTitle(book.title), authors: (book.authors ?? []).map(normalizeText).sort() };
-      const bookPrefix = book.seriesLabelAlias ? 'author-series-book:v1:' : 'book:v5:';
+      const series = seriesByEditionId.get(book.googleBookId);
+      const verifiedSeries = series ? { seriesId: series.series.id, bookId: series.member.id } : undefined;
+      const bookPrefix = book.resolveWork ? 'search-work-edition:v1:' : book.seriesLabelAlias ? 'author-series-book:v1:' : 'book:v5:';
       const workPrefix = book.seriesLabelAlias ? 'author-series-work:v1:' : 'work:v5:';
-      return { book, key: bookPrefix + await cacheDigest({ ...identity, isbns: book.isbns.slice().sort(), allowTitleFallback }),
-        workKey: identity.title && identity.authors.length ? workPrefix + await cacheDigest(identity) : null };
+      return {
+        book, series, verifiedSeries,
+        key: bookPrefix + await cacheDigest({ ...identity, isbns: book.isbns.slice().sort(), allowTitleFallback, verifiedSeries }),
+        workKey: !book.resolveWork && identity.title && identity.authors.length ? workPrefix + await cacheDigest(identity) : null,
+      };
     }));
-    const batchKey = 'popularity:v6:' + await cacheDigest({ allowTitleFallback, books: books.slice().sort((a: InputBook, b: InputBook) => a.googleBookId.localeCompare(b.googleBookId)) });
+    // If a verified series relationship appears after the first author search,
+    // only that match needs to be resolved again.
+    const batchEntries = prepared.map(({ book, verifiedSeries }) => ({
+      ...book, ...(verifiedSeries ? { verifiedSeries } : {}),
+    })).sort((a, b) => a.googleBookId.localeCompare(b.googleBookId));
+    const batchKey = (resolveWorks ? 'search-works:v1:' : 'popularity:v6:') +
+      await cacheDigest({ allowTitleFallback, books: batchEntries });
     const payload = await cachedProviderValue({ admin, provider, key: batchKey, freshMs, staleMs, valueLifetime: value => Object.keys(value.popularity).length < books.length ? { freshMs: 6 * 3600000, staleMs: 6 * 3600000 } : { freshMs, staleMs }, leaseSeconds: 90, sourceExpiresAt: () => sourceExpiresAt, load: async () => {
       const popularity: Record<string, Popularity> = {};
       const pending: typeof prepared = [], waiting: typeof prepared = [];
@@ -459,27 +478,37 @@ Deno.serve(async request => {
         const claim = await claimApiCacheRefresh(admin, provider, allowTitleFallback && item.workKey ? item.workKey : item.key, crypto.randomUUID(), 60);
         (claim.acquired ? pending : waiting).push(item);
       }
-      const allIsbns = Array.from(new Set<string>(pending.flatMap(item => item.book.isbns))).sort();
+      const knownIds = [...new Set(pending.flatMap(item => item.series ? [item.series.member.id] : []))].sort((a, b) => a - b);
+      const allIsbns = [...new Set<string>(pending.flatMap(item => item.book.isbns))].sort();
+      const fields = bookFields(resolveWorks);
+      const editionFields = 'editions { isbn_10 isbn_13 }';
       let isbnBooks: HardcoverBook[] = [];
-      if (allIsbns.length) {
-        const response = await hardcoverRequest(admin, token, `query HardcoverByIsbn($isbns: [String!]!) {
-          books(where: { editions: { _or: [{ isbn_10: { _in: $isbns } }, { isbn_13: { _in: $isbns } }] } }) {
-            ${bookFields} editions { isbn_10 isbn_13 }
+      if (allIsbns.length || knownIds.length) {
+        const isbnFilter = '{ editions: { _or: [{ isbn_10: { _in: $isbns } }, { isbn_13: { _in: $isbns } }] } }';
+        const filter = knownIds.length ? `{ _or: [${isbnFilter}, { id: { _in: $ids } }] }` : isbnFilter;
+        const response = await hardcoverRequest(admin, token, `query HardcoverByIsbn($isbns: [String!]!${knownIds.length ? ', $ids: [Int!]!' : ''}) {
+          books(where: ${filter}) {
+            ${fields} ${editionFields}
           }
-        }`, { isbns: allIsbns }, noteSource);
-        isbnBooks = Array.isArray(response?.data?.books) ? response.data.books : [];
+        }`, { isbns: allIsbns, ...(knownIds.length ? { ids: knownIds } : {}) }, noteSource);
+        if (!Array.isArray(response?.data?.books)) throw new Error('Hardcover edition lookup was incomplete.');
+        isbnBooks = response.data.books;
       }
-      const matches = new Map<string, HardcoverBookCore>();
+      const matches = new Map<string, WorkMatch>();
       for (const item of pending) {
         const wanted = new Set(item.book.isbns);
-        const best = chooseBestBook(isbnBooks.filter(book => book.editions?.some(edition =>
-          wanted.has(normalizeIsbn(edition.isbn_10)) || wanted.has(normalizeIsbn(edition.isbn_13))
-        )), item.book.title ?? '', item.book.authors ?? [], item.book.seriesLabelAlias);
+        const knownId = item.series?.member.id;
+        const linked = isbnBooks.filter(book => book.id === knownId || book.canonical?.id === knownId ||
+          book.editions?.some(edition => wanted.has(normalizeIsbn(edition.isbn_10)) || wanted.has(normalizeIsbn(edition.isbn_13))));
+        const best = chooseBestBook(linked, item.book, knownId);
         if (best) matches.set(item.key, best);
       }
       const titleMisses = pending.filter(item => {
         const matched = matches.get(item.key);
-        return allowTitleFallback && item.book.title && (!matched || matched.rating == null || Number(matched.ratings_count) === 0);
+        const unverifiedLabel = item.book.resolveWork && !item.series
+          && matched && !titlesMatch(item.book.title ?? '', matched.title);
+        return allowTitleFallback && item.book.title &&
+          (!matched || matched.rating == null || Number(matched.ratings_count) === 0 || unverifiedLabel);
       });
       if (titleMisses.length) {
         // Up to forty title searches travel in one GraphQL request, rather than forty API pulls.
@@ -497,31 +526,50 @@ Deno.serve(async request => {
         // Search documents establish candidate IDs, not authoritative rating
         // totals. Hydrate the first five matching works per input in one cached
         // books query (at most 200 IDs), then rank their actual library counts.
+        if (!response?.data || response?.errors?.length) throw new Error('Hardcover title lookup was incomplete.');
         const candidates = new Map<string, HardcoverBook[]>();
         titleMisses.forEach((item, index) => {
-          candidates.set(item.key, parseSearchBooks(response?.data?.['book' + index]?.results)
-            .filter(book => chooseBestBook([book], item.book.title ?? '', item.book.authors ?? [], item.book.seriesLabelAlias))
+          candidates.set(item.key, parseSearchBooks(response.data['book' + index]?.results)
+            .filter(book => chooseBestBook([book], item.book))
             .slice(0,5));
         });
         const ids = [...new Set([...candidates.values()].flat().map(book => book.id))].sort((a,b)=>a-b);
         if (ids.length) {
           const details = await hardcoverRequest(admin, token, `query HardcoverSearchStats($ids: [Int!]!) {
-            books(where: { id: { _in: $ids } }, limit: 200) { ${bookFields} }
+            books(where: { id: { _in: $ids } }, limit: 200) { ${fields}${resolveWorks
+              ? ' editions(limit: 16, order_by: { id: asc }) { isbn_10 isbn_13 }' : ''} }
           }`, {ids}, noteSource);
-          const hydrated: HardcoverBook[] = Array.isArray(details?.data?.books) ? details.data.books : [];
+          if (!Array.isArray(details?.data?.books)) throw new Error('Hardcover ratings lookup was incomplete.');
+          const hydrated: HardcoverBook[] = details.data.books;
           titleMisses.forEach(item => {
             const wanted = new Set(candidates.get(item.key)?.map(book => book.id));
             const prior = matches.get(item.key);
-            const best = chooseBestBook([...(prior ? [prior] : []), ...hydrated.filter(book => wanted.has(book.id))], item.book.title ?? '', item.book.authors ?? [], item.book.seriesLabelAlias);
+            const knownId = item.series?.member.id;
+            const exactId = item.book.resolveWork && prior && titlesMatch(item.book.title ?? '', prior.title) ? prior.id : undefined;
+            const best = chooseBestBook([...(prior ? [prior] : []), ...hydrated.filter(book => wanted.has(book.id))],
+              item.book, knownId ?? exactId, !exactId);
             if (best) matches.set(item.key, best);
           });
         }
       }
       for (const item of pending) {
         const best = matches.get(item.key);
-        const result = best ? toPopularity(best) : null;
+        const series = item.series;
+        const result: Popularity | null = best ? toPopularity(best) : series
+          ? { hardcoverBookId: series.member.id, usersCount: 0, rating: null, ratingsCount: null, reviewsCount: null }
+          : null;
+        if (result && item.book.resolveWork) {
+          const verifiedIsbns = (best?.editionIsbns ?? []).filter(isbn => !item.book.isbns.includes(isbn));
+          result.work = {
+            title: series?.member.title ?? stripCatalogSeriesPosition(best?.title ?? item.book.title ?? ''),
+            isbns: [...new Set([...(series?.member.isbns ?? []), ...verifiedIsbns, ...(best?.editionIsbns ?? [])])]
+              .filter(isbn => /^(?:\d{13}|\d{9}[\dX])$/.test(isbn)).slice(0, 20),
+            ...(series ? { seriesId: series.series.id } : {}),
+          };
+        }
         // Null is a confirmed no-match and is cached too. Errors never become no-matches.
-        await writeProviderCache(admin, provider, item.key, { kind: 'book_popularity', value: result }, result ? freshMs : 6 * 3600000, result ? staleMs : 6 * 3600000, sourceExpiresAt);
+        await writeProviderCache(admin, provider, item.key, { kind: 'book_popularity', value: result },
+          best ? freshMs : 6 * 3600000, best ? staleMs : 6 * 3600000, sourceExpiresAt);
         if (result) {
           popularity[item.book.googleBookId] = result;
           if (item.workKey) await writeProviderCache(admin, provider, item.workKey, result, freshMs, staleMs, sourceExpiresAt);
@@ -542,7 +590,26 @@ Deno.serve(async request => {
       }
       return { popularity };
     } });
-    return respond({...payload, cacheTrace: providerTrace(admin)});
+    // The cached work result is small. Edition choices are read from the current
+    // catalog, so a later verified series opening can improve either author view.
+    const editionItems = resolveWorks ? books.flatMap((book: InputBook) => {
+      const match = payload.popularity[book.googleBookId];
+      if (!match?.work || !book.resolveWork) return [];
+      const hasSeriesEdition = Boolean(match.work.seriesId);
+      if (!hasSeriesEdition && !book.seriesLabelAlias) return [];
+      return [{ id: book.googleBookId, title: match.work.title, authors: book.authors ?? [],
+        isbns: match.work.isbns, hardcoverBookId: match.hardcoverBookId, seriesId: match.work.seriesId }];
+    }) : [];
+    const editions = editionItems.length ? await readSearchWorkEditions(admin, editionItems).catch(() => []) : [];
+    const popularity = { ...payload.popularity };
+    const catalogEditions = Object.fromEntries(editionItems.flatMap((entry, index) => {
+      const edition = editions[index];
+      if (!edition) return [];
+      const match = popularity[entry.id];
+      popularity[entry.id] = { ...match, work: { ...match.work!, isbns: [...new Set([...edition.isbns, ...entry.isbns])].slice(0, 20) } };
+      return [[entry.id, edition.book]];
+    }));
+    return respond({ ...payload, popularity, ...(editionItems.length ? { catalogEditions } : {}), cacheTrace: providerTrace(admin) });
   } catch (error) {
     console.error('hardcover-search-popularity failed:', error);
     return respond({ cacheTrace:requestTrace, error: error instanceof Error ? error.message : 'Could not load Hardcover popularity.' }, 503);

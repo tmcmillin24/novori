@@ -36,7 +36,7 @@ jest.mock('../src/lib/clubs',()=>({getClub:jest.fn()}));
 jest.mock('../src/lib/club-events',()=>({CLUB_EVENTS_PAGE_SIZE:20,getClubEvents:jest.fn(),getClubEvent:jest.fn(),saveClubEvent:jest.fn(),setClubEventRsvp:jest.fn(),cancelClubEvent:jest.fn(),newClubEventRequestKey:()=> 'stable-event-request-key'}));
 jest.mock('../src/lib/feed',()=>({getPostDetail:jest.fn()}));
 jest.mock('../src/lib/club-posts',()=>({canManageClubPosts:role=>['owner','admin'].includes(role),getClubPins:jest.fn(),setClubPostPin:jest.fn(),resolveClubPinnedPosts:async()=>[],MAX_CLUB_PINS:3}));
-jest.mock('../src/lib/book-search',()=>({searchNovoriBooks:jest.fn(),getNovoriSearchBookCover:()=> 'search-canonical-cover',getNovoriSearchBookIsbn:()=> '9781234567897',resolveNovoriSearchBookCover:jest.fn()}));
+jest.mock('../src/lib/book-search',()=>({BOOK_SEARCH_PAGE_SIZE:40,hasMoreBookSearchResults:()=>false,searchNovoriBooks:jest.fn(),getNovoriSearchBookCover:()=> 'search-canonical-cover',getNovoriSearchBookIsbn:()=> '9781234567897',resolveNovoriSearchBookCover:jest.fn()}));
 const event={id:'event-1',post_id:'event-post',club_id:'club-1',title:'Friday Readers',description:'A good conversation.',starts_at:'2099-06-01T23:00:00Z',ends_at:'2099-06-02T01:00:00Z',timezone:'America/Chicago',kind:'in_person',location:'Cafe',meeting_url:null,book:{googleBookId:'cached-book',isbn:'9781234567897',title:'Book',authors:['Author'],coverUrl:'stored-cover'},cancelled_at:null,going_count:0,maybe_count:0,viewer_rsvp:null,updated_at:'2026-10-03T10:00:00Z'};
 const club={id:'club-1',name:'Readers Club',privacy:'public',membership_role:'owner'};let view,silence;
 beforeEach(()=>{globalThis.IS_REACT_ACT_ENVIRONMENT=true;jest.useFakeTimers();jest.clearAllMocks();mockParams={clubId:'club-1'};

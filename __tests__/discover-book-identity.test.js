@@ -16,7 +16,7 @@ test('tapping the rendered search card keeps its verified edition ID and does no
  vm.runInNewContext(code, {
   exports, React, memo: fn => fn, useSyncExternalStore() {}, subscribeBookPublications() {}, getPublicationVersion() {},
   getBookPublication: () => ({}), getNovoriSearchBookCover: () => 'https://art/catching-fire.jpg', displayBookTitle,
-  Pressable: 'Pressable', View: 'View', Text: 'Text', BookCoverImage: 'BookCoverImage', Ionicons: 'Ionicons',
+  Pressable: 'Pressable', View: 'View', Text: 'Text', BookSearchRatings: 'BookSearchRatings', BookCoverImage: 'BookCoverImage', Ionicons: 'Ionicons',
  });
  const open = jest.fn();
  const item = { id: 'nv_verified', novoriWork: { hardcoverRating: 4.29, hardcoverRatingsCount: 7348 }, volumeInfo: { title: 'Catching Fire', authors: ['Suzanne Collins'], industryIdentifiers: [{ type: 'ISBN_13', identifier: '9780439023498' }] } };
