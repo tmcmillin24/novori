@@ -105,7 +105,7 @@ export default function LibrarySortFilterSheet({ visible, filters, onApply, onDi
 function createStyles(colors: NovoriColors) {
   return StyleSheet.create({
     container: { flex: 1, justifyContent: 'flex-end' },
-    backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.52)' },
+    backdrop: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.52)' },
     sheet: {
       width: '100%', maxHeight: '89%', backgroundColor: colors.surface,
       borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingTop: 9, paddingHorizontal: 20,

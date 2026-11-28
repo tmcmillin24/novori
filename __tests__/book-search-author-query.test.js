@@ -27,6 +27,18 @@ test('title-only searches retain distinct books with the same title',async()=>{
  expect((await api.searchNovoriBooks('the perfect son')).map(b=>b.id).sort()).toEqual(['freida','wrong1']);
 });
 
+test('the shared app search shows the recovered physical edition for an exact title and full author', async () => {
+  const title = 'Curse the Heart: Mystics of Ashora Book 2';
+  const id = 'nv_9781958968123';
+  const api = load([
+    book('unrelated', 'Another Writer', 'Curse the Heart'),
+    {...book(id, 'Emily Blackwood', title), source: {provider:'isbndb', isbn13:'9781958968123'}},
+  ]);
+  const result = await api.searchNovoriBooks('curse the heart Emily Blackwood');
+  expect(result).toMatchObject([{id, volumeInfo: {title:'Curse the Heart', authors:['Emily Blackwood']}}]);
+  expect(api.searchCalls).toEqual(['curse the heart Emily Blackwood']);
+});
+
 test('a partial author missing from broad results gets one scoped title/author search',async()=>{
  const scoped='intitle:"the perfect son" inauthor:"freida"';
  const api=load([book('wrong1','Other Author'),book('wrong2','Another Author')],{[scoped]:[book('freida','Freida McFadden')]});

@@ -20,9 +20,9 @@ type Props = {
     globalNotificationsEnabled?: boolean;
     notificationsBusy?: boolean;
 };
-type MenuAction = Exclude<ClubHomeAction, 'members' | 'notification_settings' | 'guide'>;
+type MenuAction = Exclude<ClubHomeAction, 'members'>;
 const menuOrder: readonly MenuAction[] = [
-    'discussions', 'announce', 'rules', 'manage', 'edit', 'notifications', 'leave',
+    'discussions', 'announce', 'rules', 'manage', 'edit', 'guide', 'notifications', 'notification_settings', 'leave',
 ];
 
 const actionDetails: Record<MenuAction, {
@@ -34,10 +34,11 @@ const actionDetails: Record<MenuAction, {
     discussions: { label: 'Discussions & polls', icon: 'chatbubbles-outline' },
     announce: { label: 'Create announcement', icon: 'megaphone-outline' },
     leave: { label: 'Leave club', icon: 'exit-outline' },
+    guide: { label: 'Club guide', icon: 'help-circle-outline' },
     notifications: { label: 'Mute club notifications', icon: 'notifications-off-outline' },
-
+    notification_settings: { label: 'Notification settings', icon: 'settings-outline' },
 };
-export default function ClubOptionsSheet({ visible, clubName, role, canViewMembers, hasRules, busy, notificationsEnabled = true, notificationsBusy = false, onAction, onDismiss }: Props) {
+export default function ClubOptionsSheet({ visible, clubName, role, canViewMembers, hasRules, busy, notificationsEnabled = true, globalNotificationsEnabled, notificationsBusy = false, onAction, onDismiss }: Props) {
     const { colors } = useNovoriTheme();
     const insets = useSafeAreaInsets();
     const styles = useMemo(() => createStyles(colors), [colors]);
@@ -45,6 +46,7 @@ export default function ClubOptionsSheet({ visible, clubName, role, canViewMembe
     const closeSmoothly = motion.close;
     const allowed = getClubHomeActions(role, canViewMembers, hasRules);
     const actions = menuOrder.filter(action => allowed.includes(action));
+    const notificationsNotice = globalNotificationsEnabled === false ? 'Club notifications are off in Settings.' : undefined;
     // Match Novori's existing fade, slide, and drag dismissal behavior.
     return (<UiSheetModal visible={visible} transparent animationType="none" onRequestClose={() => closeSmoothly()} motion={motion}>
       <Pressable style={styles.backdrop} onPress={() => closeSmoothly()}>
@@ -55,11 +57,20 @@ export default function ClubOptionsSheet({ visible, clubName, role, canViewMembe
             <Text style={styles.title} accessibilityRole="header">{clubName}</Text>
             <Text style={styles.period}>Club options</Text>
             <ScrollView style={styles.actionList} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-            {actions.map(action => <Pressable key={action} accessibilityRole="button" accessibilityLabel={action === 'notifications' ? (notificationsEnabled ? 'Mute club notifications' : 'Unmute club notifications') : actionDetails[action].label} disabled={(busy && action === 'leave') || (notificationsBusy && action === 'notifications')} onPress={() => closeSmoothly(() => onAction(action))} style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
-              <View style={styles.actionIcon}><Ionicons name={action === 'notifications' && !notificationsEnabled ? 'notifications-outline' : actionDetails[action].icon} size={20} color={action === 'leave' ? colors.danger : colors.gold}/></View>
-              <Text style={[styles.actionText, action === 'leave' && { color: colors.danger }]}>{action === 'notifications' ? (notificationsEnabled ? 'Mute club notifications' : 'Unmute club notifications') : actionDetails[action].label}</Text>
-              <Ionicons name="chevron-forward" size={16} color={colors.mutedText}/>
-            </Pressable>)}
+            {actions.map(action => {
+                const label = action === 'notifications' && !notificationsEnabled ? 'Unmute club notifications' : actionDetails[action].label;
+                const note = action === 'notifications' ? notificationsNotice : undefined;
+                return <Pressable key={action} accessibilityRole="button" accessibilityLabel={label} accessibilityHint={note}
+                  disabled={(busy && action === 'leave') || (notificationsBusy && (action === 'notifications' || action === 'guide'))}
+                  onPress={() => closeSmoothly(() => onAction(action))} style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
+                    <View style={styles.actionIcon}><Ionicons name={action === 'notifications' && !notificationsEnabled ? 'notifications-outline' : actionDetails[action].icon} size={20} color={action === 'leave' ? colors.danger : colors.gold}/></View>
+                    <View style={styles.actionCopy}>
+                      <Text style={[styles.actionText, action === 'leave' && { color: colors.danger }]}>{label}</Text>
+                      {note ? <Text style={styles.actionNote}>{note}</Text> : null}
+                    </View>
+                    <Ionicons name="chevron-forward" size={16} color={colors.mutedText}/>
+                </Pressable>;
+            })}
             </ScrollView>
 
             <Pressable accessibilityRole="button" accessibilityLabel="Close club options" onPress={() => closeSmoothly()} style={({ pressed }) => [styles.cancel, pressed && styles.pressed]}><Text style={styles.cancelText}>Cancel</Text></Pressable>
@@ -77,9 +88,11 @@ function createStyles(colors: NovoriColors) {
         title: { color: colors.text, fontFamily: 'PlayfairDisplay_600SemiBold', fontSize: 21, textAlign: 'center' },
         period: { color: colors.mutedText, fontFamily: 'Inter_400Regular', fontSize: 12, textAlign: 'center', marginTop: 4, marginBottom: 14 },
         actionList: { maxHeight: 340, flexGrow: 0 },
-        action: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 46, paddingHorizontal: 12,
+        action: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 46, paddingHorizontal: 12, paddingVertical: 6,
             backgroundColor: colors.elevated, borderRadius: 12, marginBottom: 5, borderWidth: 1, borderColor: colors.border },
-        actionIcon: { width: 28, alignItems: 'center' }, actionText: { flex: 1, color: colors.text, fontFamily: 'Inter_600SemiBold', fontSize: 13 },
+        actionIcon: { width: 28, alignItems: 'center' }, actionCopy: { flex: 1, gap: 2 },
+        actionText: { color: colors.text, fontFamily: 'Inter_600SemiBold', fontSize: 13 },
+        actionNote: { color: colors.mutedText, fontFamily: 'Inter_400Regular', fontSize: 11 },
 
         cancel: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: 8 },
         cancelText: { color: colors.secondaryText, fontFamily: 'Inter_600SemiBold', fontSize: 12 },

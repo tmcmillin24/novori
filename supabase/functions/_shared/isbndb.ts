@@ -6,12 +6,13 @@ import { normalizeIsbnDbEdition, isCatalogCollection, isCatalogSupplement, catal
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { cachedProviderValue, createCacheAdmin, fetchJsonWithTimeout, requireReader } from './provider-cache.ts';
 import { recordGoogleBooksInCatalog } from './book-catalog.ts';
-import { matchesSeriesSearch, readCachedSeriesSearch, seriesSearchQuery, shouldTryTitleSearch } from './series-search-recovery.ts';
+import { matchesSeriesSearch, readCachedSeriesSearch, scopedSeriesSearchTitles, seriesSearchQuery, shouldTryTitleSearch } from './series-search-recovery.ts';
 
 export const isbnDbEnabled = () => Deno.env.get('NOVORI_BOOK_PROVIDER') === 'isbndb';
 const PROVIDER = 'isbndb';
 const DAY = 86_400_000;
 type Book = { id: string; source: { provider: string; isbn13: string }; volumeInfo: any; novoriEdition?: { binding?: string; format?: string; originalTitle?: string } };
+type SearchPage = { items: Book[]; totalItems: number };
 
 export function validIsbn13(value: unknown): string | null {
   const text = typeof value === 'string' ? value.replace(/[\s-]/g, '') : '';
@@ -197,15 +198,18 @@ export async function lookupIsbnDbEdition(admin: SupabaseClient, userId: string,
   return book ? normalizeIsbnDbEdition(book) : null;
 }
 
+const searchText = (query: string) => query.replace(/\b(?:intitle|inauthor):/gi, '').replace(/"/g, '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+const searchCacheKey = (text: string, page: number, titleOnly: boolean) => `${titleOnly ? 'title-search:v1' : 'search:v2'}:${text.toLowerCase()}:${page}`;
+
 export async function isbnDbSearch(admin: SupabaseClient, userId: string, query: string, startIndex = 0, { resolvePreferredCover = true, titleOnly = false } = {}) {
   if (typeof query !== 'string' || query.length < 2 || query.length > 200 || !Number.isInteger(startIndex) || startIndex < 0 || startIndex > 1000) throw new Error('Invalid book search.');
   const isbnText = query.replace(/^isbn:/i, '').trim();
   const isbn = validIsbn13(isbnText) ?? isbn13From10(isbnText);
   if (isbn) { const book = await lookupIsbnDbEdition(admin, userId, isbn); return { items: book ? [book] : [], totalItems: book ? 1 : 0 }; }
-  const text = query.replace(/\b(?:intitle|inauthor):/gi, '').replace(/"/g, '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+  const text = searchText(query);
   if (!text || text.length > 150) throw new Error('Book search must be no longer than 150 characters.');
   const page = Math.floor(startIndex / 40) + 1;
-  const response = await cachedProviderValue({ admin, provider: PROVIDER, key: `${titleOnly ? "title-search:v1" : "search:v2"}:${text.toLowerCase()}:${page}`, leaseSeconds: 60, freshMs: 7 * DAY, staleMs: 14 * DAY,
+  const response = await cachedProviderValue<SearchPage>({ admin, provider: PROVIDER, key: searchCacheKey(text, page, titleOnly), leaseSeconds: 60, freshMs: 7 * DAY, staleMs: 14 * DAY,
     load: async () => {
       const raw = await upstream(admin, userId, `/books/${encodeURIComponent(text)}?page=${page}&pageSize=40${titleOnly ? "&column=title&shouldMatchAll=true" : ""}`);
       if (raw === null) return {items: [] as Book[], totalItems: 0};
@@ -229,6 +233,36 @@ export async function isbnDbSearch(admin: SupabaseClient, userId: string, query:
   return { ...response, items: response.items.map(normalizeIsbnDbEdition) };
 }
 
+async function recoverTitleSearch(admin: SupabaseClient, userId: string, search: NonNullable<ReturnType<typeof seriesSearchQuery>>, ranked: Book[]) {
+  const matches = (books: Book[]) => books.map(normalizeIsbnDbEdition).filter(book => matchesSeriesSearch(book, search));
+  if (search.prefixes.length) {
+    // The series resolver may already have searched the exact title under a
+    // different spelling of the combined query. Read all likely keys at once.
+    const keys = [search.title, ...search.prefixes.map(prefix => prefix.title)].map(title => searchCacheKey(searchText(title), 1, true));
+    try {
+      const { data, error } = await admin.from('book_api_cache').select('request_key,response_json')
+        .eq('provider', PROVIDER).in('request_key', [...new Set(keys)]).gt('expires_at', new Date().toISOString());
+      if (error) return [];
+      for (const row of data ?? []) {
+        const items = row.response_json?.items;
+        const cached = Array.isArray(items) ? matches(items) : [];
+        if (cached.length) {
+          noteProviderCache(admin, PROVIDER, 'hit-title-search', row.request_key);
+          return cached;
+        }
+      }
+    } catch { return []; /* A cache outage must not turn into more provider calls. */ }
+  }
+
+  for (const title of scopedSeriesSearchTitles(ranked, search)) {
+    const scoped = await isbnDbSearch(admin, userId, title, 0, { resolvePreferredCover: false, titleOnly: true }).catch(() => null);
+    if (!scoped) return [];
+    const recovered = matches(scoped.items);
+    if (recovered.length) return recovered;
+  }
+  return [];
+}
+
 async function searchCatalog(admin: SupabaseClient, userId: string, query: string, startIndex: number) {
   const isbnText = typeof query === 'string' ? query.replace(/^isbn:/i, '').trim() : '';
   const search = startIndex === 0 && typeof query === 'string' && query.length <= 200 &&
@@ -242,10 +276,7 @@ async function searchCatalog(admin: SupabaseClient, userId: string, query: strin
   });
   let recovered = await cachedSeries;
   if (!recovered.length && shouldTryTitleSearch(ranked.items, search)) {
-    // Reuse the exact title query and quota controls that the series resolver
-    // uses. Ordinary matches avoid the second provider lookup entirely.
-    const scoped = await isbnDbSearch(admin, userId, search.title, 0, { resolvePreferredCover: false, titleOnly: true }).catch(() => null);
-    recovered = (scoped?.items ?? []).filter(book => matchesSeriesSearch(book, search));
+    recovered = await recoverTitleSearch(admin, userId, search, ranked.items);
   }
   const items = [...new Map([...ranked.items, ...recovered.map(normalizeIsbnDbEdition)].map(book => [book.id, book])).values()];
   // Extra exact hits do not shift the provider's page boundaries.

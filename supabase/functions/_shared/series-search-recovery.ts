@@ -1,5 +1,5 @@
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { audioEditionPenalty, isCatalogAdaptation, isCatalogCollection, isCatalogSupplement,
+import { audioEditionPenalty, cleanCatalogBookTitle, isCatalogAdaptation, isCatalogCollection, isCatalogSupplement,
   normalizeCatalogAuthor, stripCatalogSeriesPosition } from './book-edition-metadata.ts';
 import { isEnglishBookLanguage } from './book-language.ts';
 import { seriesIsbnKey, unknownSeriesLanguage, type ReadingEdition } from './series-reading-edition.ts';
@@ -7,7 +7,9 @@ import { seriesIsbnKey, unknownSeriesLanguage, type ReadingEdition } from './ser
 const searchKey = (value: string) => value.normalize('NFKD').toLowerCase()
   .replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 
-type Search = { title: string; queryKey: string; authorKey?: string; titleKeys: string[] };
+type TitlePrefix = { title: string; key: string; remaining: string[] };
+type Search = { title: string; queryKey: string; authorKey?: string; titleKeys: string[]; prefixes: TitlePrefix[] };
+const connectingWords = new Set(['a', 'an', 'and', 'as', 'at', 'by', 'for', 'from', 'in', 'of', 'on', 'or', 'the', 'to', 'with', 'without']);
 
 export function seriesSearchQuery(query: string): Search | null {
   const titleField = query.match(/\bintitle:"([^"]+)"/i)?.[1];
@@ -17,20 +19,24 @@ export function seriesSearchQuery(query: string): Search | null {
   const title = (titleField ?? query).trim();
   const queryKey = searchKey(title);
   if (queryKey.length < 2) return null;
-  const words = queryKey.split(' ');
-  const titleKeys = [queryKey];
+  const prefixes: TitlePrefix[] = [];
+  const words = [...title.matchAll(/\S+/g)];
   if (!titleField) {
     // The first part can be a complete title followed by a reader's author filter.
     for (let count = 1; count <= 5 && count < words.length; count++) {
-      const prefix = words.slice(0, -count).join(' ');
-      if (prefix.length >= 2) titleKeys.push(prefix);
+      const boundary = words[words.length - count].index;
+      const prefix = title.slice(0, boundary).trimEnd();
+      const key = searchKey(prefix);
+      const remaining = searchKey(title.slice(boundary)).split(' ').filter(Boolean);
+      if (key.length >= 2 && key !== queryKey && remaining.length) prefixes.push({ title: prefix, key, remaining });
     }
   }
-  return { title, queryKey, titleKeys, authorKey: authorField && searchKey(authorField) };
+  const titleKeys = [...new Set([queryKey, ...prefixes.map(prefix => prefix.key)])];
+  return { title, queryKey, titleKeys, prefixes, authorKey: authorField && searchKey(authorField) };
 }
 
 function readingTitle(book: ReadingEdition) {
-  return searchKey(stripCatalogSeriesPosition(book.volumeInfo.title ?? ''));
+  return searchKey(cleanCatalogBookTitle(stripCatalogSeriesPosition(book.volumeInfo.title ?? '')));
 }
 
 function isSearchableReadingEdition(book: ReadingEdition) {
@@ -53,8 +59,9 @@ export function matchesSeriesSearch(book: ReadingEdition, search: Search) {
 }
 
 export function shouldTryTitleSearch(books: ReadingEdition[], search: Search) {
-  if (search.queryKey.split(' ').length < 2 || books.some(book => matchesSeriesSearch(book, search))) return false;
+  if (books.some(book => matchesSeriesSearch(book, search))) return false;
   if (search.authorKey) return true;
+  if (search.queryKey.split(' ').length < 2) return false;
   // Ordinary author and partial title searches already have useful results.
   return !books.some(book => isSearchableReadingEdition(book) && (
     readingTitle(book).startsWith(`${search.queryKey} `) ||
@@ -63,6 +70,20 @@ export function shouldTryTitleSearch(books: ReadingEdition[], search: Search) {
       return author === search.queryKey || author.startsWith(`${search.queryKey} `);
     })
   ));
+}
+
+export function scopedSeriesSearchTitles(books: ReadingEdition[], search: Search) {
+  const returnedTitles = new Set(books.filter(isSearchableReadingEdition).map(readingTitle));
+  const known = search.prefixes.find(prefix => returnedTitles.has(prefix.key));
+  const afterBy = search.prefixes.find(prefix => prefix.remaining[0] === 'by' &&
+    prefix.remaining.length > 1 && !connectingWords.has(prefix.remaining[1]));
+  const twoNameWords = search.prefixes.find(prefix => prefix.key.length >= 4 &&
+    !connectingWords.has(prefix.key.split(' ').at(-1)!) && prefix.remaining.length === 2 &&
+    prefix.remaining.every(word => /^[a-z]{2,}$/.test(word) && !connectingWords.has(word)));
+  // Without a known title, test the common two-word author suffix. A reader
+  // may instead have entered an entire title, so keep that lookup available.
+  const split = known ?? afterBy ?? twoNameWords;
+  return split ? [split.title, search.title] : [search.title];
 }
 
 export async function readCachedSeriesSearch<T extends ReadingEdition>(admin: SupabaseClient, search: Search) {

@@ -426,6 +426,58 @@ test('a missing title uses the scoped ISBNdb cache shared with the series resolv
   expect(h.hardcoverRequests).toBe(0);
 });
 
+test.each([
+  'curse the heart Emily Blackwood',
+  'curse the heart by Emily Blackwood',
+  'intitle:"Curse the Heart" inauthor:"Emily Blackwood"',
+])('a cold title and author search scopes ISBNdb to the title for %s', async query => {
+  const h = isbnHarness();
+  const isbn = '9781958968123';
+  const print = isbnBook({ isbn13: isbn, title: 'Curse the Heart: Mystics of Ashora Book 2', authors: ['Emily Blackwood'] });
+  const sameTitle = isbnBook({ title: 'Curse the Heart', authors: ['Another Writer'] });
+  h.setUpstream(async rawUrl => {
+    const url = new URL(rawUrl);
+    if (url.searchParams.get('column') === 'title' && decodeURIComponent(url.pathname).toLowerCase() === '/books/curse the heart') {
+      return { books: [sameTitle, print], total: 2 };
+    }
+    return { books: [], total: 0 };
+  });
+  const search = () => h.request('google-books-search', { query });
+  expect((await search()).data.items).toMatchObject([{ id: `nv_${isbn}`, volumeInfo: { title: 'Curse the Heart', authors: ['Emily Blackwood'] } }]);
+  expect(h.isbnRequests).toBe(2);
+  await search();
+  expect(h.isbnRequests).toBe(2);
+  expect(h.hardcoverRequests).toBe(0);
+});
+
+test('a combined search can reuse a title response already cached by the series resolver', async () => {
+  const h = isbnHarness();
+  const isbn = '9781958968123';
+  const title = 'Curse the Heart';
+  const query = `${title} Blackwood`;
+  h.setUpstream(async () => ({ books: [isbnBook({ isbn13: isbn, title, authors: ['Emily Blackwood'] })], total: 1 }));
+  await h.load('supabase/functions/_shared/isbndb.ts').isbnDbSearch(h.admin, 'reader', title, 0, { titleOnly: true });
+  await h.api.writeProviderCache(h.admin, 'isbndb', `search:v2:${query.toLowerCase()}:1`, { items: [], totalItems: 0 }, 86400000, 7 * 86400000);
+  expect((await h.request('google-books-search', { query })).data.items[0].id).toBe(`nv_${isbn}`);
+  expect(h.isbnRequests).toBe(1);
+});
+
+test('a literal title can still match even when its last two words look like an author', async () => {
+  const h = isbnHarness();
+  const title = 'I Who Have Never Known Men';
+  h.setUpstream(async rawUrl => {
+    const url = new URL(rawUrl);
+    return url.searchParams.get('column') === 'title' && decodeURIComponent(url.pathname) === `/books/${title}`
+      ? { books: [isbnBook({ title, authors: ['Jacqueline Harpman'] })], total: 1 }
+      : { books: [], total: 0 };
+  });
+  const search = () => h.request('google-books-search', { query: title });
+  expect((await search()).data.items[0].volumeInfo.title).toBe(title);
+  expect(h.isbnRequests).toBe(3);
+  await search();
+  expect(h.isbnRequests).toBe(3);
+});
+
 test.each(['Harry Potter', 'J K Rowling', 'inauthor:"J K Rowling"'])('promising first-page results skip the ISBNdb fallback for %s', async query => {
   const h = isbnHarness();
   h.setUpstream(async () => ({ books: [isbnBook({ title: 'Harry Potter and the Goblet of Fire', authors: ['J. K. Rowling'] })] }));

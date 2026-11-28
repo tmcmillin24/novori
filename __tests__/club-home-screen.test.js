@@ -91,7 +91,11 @@ test('returning without writes preserves the club; a successful write refreshes 
 });
 function text(){return view.root.findAllByType('Text').map(node=>[node.props.children].flat(Infinity).join('')).join(' ');}
 function button(label){return view.root.findAllByType('Pressable').find(node=>node.props.accessibilityLabel===label);}
-async function press(label){await act(async()=>button(label).props.onPress({stopPropagation:()=>{}}));}
+async function press(label){
+  const control = button(label);
+  expect(control).toBeDefined();
+  await act(async()=>control.props.onPress({stopPropagation:()=>{}}));
+}
 test('club home keeps management and member lists compact until opened',async()=>{
   await render();expect(view.root.findAllByType(ClubHomeCard)).toHaveLength(1);expect(text()).toContain('Club conversation');expect(text()).not.toContain('Founder Person');
   expect(button('Open club options')).toBeDefined();expect(button('Edit club')).toBeUndefined();
@@ -105,7 +109,7 @@ test('owner ellipsis menu opens the existing owner editor directly',async()=>{
 test('admin has management and leave actions but no owner editing',async()=>{
   getClub.mockResolvedValue({...base,membership_role:'admin'});await render();await press('Open club options');
   expect(button('Edit club')).toBeUndefined();expect(button('Manage members & invitations')).toBeDefined();expect(button('Leave club')).toBeDefined();
-  await press('Manage members & invitations');expect(text()).toContain('Invite Readers');expect(text()).toContain('Founder Person');
+  await press('Manage members & invitations');expect(text()).toContain('Manage club');expect(text()).toContain('Invite readers');expect(text()).toContain('Founder Person');
 });
 test('ordinary member menu uses the existing animated leave confirmation',async()=>{
   getClub.mockResolvedValue({...base,membership_role:'member'});await render();await press('Open club options');
@@ -113,8 +117,13 @@ test('ordinary member menu uses the existing animated leave confirmation',async(
   expect(view.root.findByType('LeaveClubConfirmSheet').props.visible).toBe(true);
 });
 test('rules expand in the home card and remain owner-editable',async()=>{
-  await render();expect(text()).not.toContain('Label spoilers.');await press('View club rules');expect(text()).toContain('Label spoilers.');expect(button('Edit club rules')).toBeDefined();
-  await press('Edit club rules');expect(mockRouter.push.mock.calls[0][0].pathname).toBe('/edit-club');
+  await render();
+  expect(text()).not.toContain('Label spoilers.');
+  await press('Open club options');await press('Club rules');
+  expect(text()).toContain('Label spoilers.');expect(button('Edit club rules')).toBeDefined();
+  await press('Close club rules');expect(text()).not.toContain('Label spoilers.');
+  await press('Open club options');await press('Club rules');await press('Edit club rules');
+  expect(mockRouter.push).toHaveBeenCalledWith({pathname:'/edit-club',params:{clubId:'club-1'}});
 });
 test('private visitors see rules but no members, posts or management actions',async()=>{
   getClub.mockResolvedValue({...base,privacy:'private',membership_role:null});await render();
@@ -124,12 +133,20 @@ test('private visitors see rules but no members, posts or management actions',as
   await press('Club rules');expect(text()).toContain('Label spoilers.');expect(button('Edit club rules')).toBeUndefined();
 });
 test('members open on demand and require no additional requests',async()=>{
-  await render();await press('View club members');expect(text()).toContain('Member Reader');expect(getClubMembers).toHaveBeenCalledTimes(1);
-  await press('Hide club members');expect(text()).not.toContain('Member Reader');
+  await render();
+  expect(button('View 2 club members').props.accessibilityState.expanded).toBe(false);
+  await press('View 2 club members');
+  expect(button('View 2 club members').props.accessibilityState.expanded).toBe(true);
+  expect(text()).toContain('Member Reader');
+  await press('View 2 club members');
+  expect(text()).not.toContain('Member Reader');expect(getClubMembers).toHaveBeenCalledTimes(1);
 });
 test('owner can add missing rules; visitors see no empty rules placeholder',async()=>{
-  getClub.mockResolvedValue({...base,rules:''});await render();await press('View club rules');expect(button('Edit club rules')).toBeDefined();
-  await act(async()=>view.unmount());view=null;getClub.mockResolvedValue({...base,rules:'',membership_role:null});await render();expect(button('View club rules')).toBeUndefined();
+  getClub.mockResolvedValue({...base,rules:''});await render();await press('Open club options');await press('Club rules');
+  expect(button('Edit club rules')).toBeDefined();expect(text()).toContain('Add rules');
+  await act(async()=>view.unmount());view=null;
+  getClub.mockResolvedValue({...base,rules:'',membership_role:null});await render();await press('Open club options');
+  expect(button('Club rules')).toBeUndefined();expect(text()).not.toContain('Add rules');
 });
 test('long descriptions can expand and the existing club photo URL is preserved',async()=>{
   getClub.mockResolvedValue({...base,description:'A welcoming club. '.repeat(30)});await render();await press('Read full club description');expect(button('Show less club description')).toBeDefined();
@@ -175,28 +192,40 @@ test('pin failures preserve the visible pins',async()=>{
 });
 
 test('large member lists scroll inside the card while small clubs stay natural height',async()=>{
+  getClub.mockResolvedValue({...base,member_count:50});
   getClubMembers.mockResolvedValue(Array.from({length:50},(_,i)=>({user_id:'reader-'+i,role:i===0?'owner':'member',display_name:'Reader '+i,username:'reader'+i})));
-  await render();await press('View club members');let scroll=view.root.findByProps({accessibilityLabel:'Club members'});
+  const memberScroll = () => view.root.findAllByType('ScrollView').find(node => node.props.accessibilityLabel === 'Club members');
+  await render();await press('View 50 club members');let scroll=memberScroll();
   expect(scroll.props.nestedScrollEnabled).toBe(true);expect(scroll.props.scrollEnabled).toBe(true);expect(scroll.props.style.maxHeight).toBe(344);
   expect(text()).toContain('Swipe to see all members');expect(text()).not.toContain('Show 49 more');expect(getClubMembers).toHaveBeenCalledTimes(1);
-  await act(async()=>view.unmount());view=null;getClubMembers.mockResolvedValue([{user_id:'owner',role:'owner',display_name:'Founder Person'}]);
-  await render();await press('View club members');scroll=view.root.findByProps({accessibilityLabel:'Club members'});
+  await act(async()=>view.unmount());view=null;getClub.mockResolvedValue({...base,member_count:1});
+  getClubMembers.mockResolvedValue([{user_id:'owner',role:'owner',display_name:'Founder Person'}]);
+  await render();await press('View 1 club member');scroll=memberScroll();
   expect(scroll.props.scrollEnabled).toBe(false);expect(scroll.props.style).toBeUndefined();expect(text()).not.toContain('Swipe to see all members');
 });
 
 test('club tabs keep posts and events separate and managers can create events',async()=>{
-  await render();await press('Club Events tab');expect(button('Create club event')).toBeDefined();expect(button('Create club announcement')).toBeDefined();
+  await render();await press('Club Events tab');expect(button('Create club event')).toBeDefined();expect(button('New post')).toBeUndefined();
   await press('Create club event');expect(mockRouter.push).toHaveBeenCalledWith({pathname:'/create-club-event',params:{clubId:'club-1'}});
-  await press('Club Posts tab');expect(button('Create club announcement')).toBeDefined();expect(getClubEvents).toHaveBeenCalledTimes(1);
+  await press('Club Posts tab');expect(button('New post')).toBeDefined();expect(button('Create club event')).toBeUndefined();
+  await press('Open club options');await press('Create announcement');
+  expect(mockRouter.push).toHaveBeenLastCalledWith({pathname:'/create-post',params:expect.objectContaining({clubId:'club-1',announcement:'1'})});
+  expect(getClubEvents).toHaveBeenCalledTimes(1);
 });
 test('books tab loads the shared lineup only when opened and provides manager controls',async()=>{
   await render();expect(getClubReads).not.toHaveBeenCalled();await press('Club Books tab');expect(getClubReads).toHaveBeenCalledTimes(1);
-  expect(button('Add club read')).toBeDefined();expect(button('Create club announcement')).toBeDefined();expect(button('Create club event')).toBeUndefined();
+  expect(button('New post')).toBeUndefined();expect(button('Create club event')).toBeUndefined();
+  await press('Add club read');expect(mockRouter.push).toHaveBeenCalledWith({pathname:'/edit-club-read',params:{clubId:'club-1',status:'upcoming'}});
   await press('Choose current club read');expect(mockRouter.push).toHaveBeenCalledWith({pathname:'/edit-club-read',params:{clubId:'club-1',status:'current'}});
 });
 
 test('member club menu persists mute/unmute and exposes global settings without moving tab actions',async()=>{
-  getClub.mockResolvedValue({...base,membership_role:'member'});await render();await press('Open club options');await press('Mute club notifications');expect(setClubNotificationsEnabled).toHaveBeenCalledWith('club-1',false);await press('Open club options');expect(text()).toContain('This club is muted.');await press('Unmute club notifications');expect(setClubNotificationsEnabled).toHaveBeenLastCalledWith('club-1',true);await press('Open club options');await press('Notification settings');expect(mockRouter.push).toHaveBeenCalledWith('/notification-settings');expect(button('Club Posts tab')).toBeDefined();
+  getClub.mockResolvedValue({...base,membership_role:'member'});await render();await press('Open club options');await press('Mute club notifications');
+  expect(setClubNotificationsEnabled).toHaveBeenCalledWith('club-1',false);
+  await press('Open club options');expect(button('Mute club notifications')).toBeUndefined();await press('Unmute club notifications');
+  expect(setClubNotificationsEnabled).toHaveBeenLastCalledWith('club-1',true);
+  await press('Open club options');await press('Notification settings');
+  expect(mockRouter.push).toHaveBeenCalledWith('/notification-settings');expect(button('Club Posts tab')).toBeDefined();
 });
 test('global off is shown in club menu and unmuting preserves global off',async()=>{
   getClubMemberExperience.mockResolvedValue({...experience,notifications_enabled:false,global_notifications_enabled:false});setClubNotificationsEnabled.mockResolvedValue({...experience,global_notifications_enabled:false});await render();await press('Open club options');expect(text()).toContain('Club notifications are off in Settings.');await press('Unmute club notifications');await press('Open club options');expect(text()).toContain('Club notifications are off in Settings.');expect(button('Mute club notifications')).toBeDefined();
