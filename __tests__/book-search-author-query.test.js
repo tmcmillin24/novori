@@ -1,6 +1,6 @@
 const fs=require('fs'),path=require('path'),vm=require('vm'),ts=require('typescript');
 const book=(id,author,title='The Perfect Son')=>({id,volumeInfo:{title,authors:[author],language:'en',imageLinks:{thumbnail:'https://covers.test/'+id}},saleInfo:{country:'US'}});
-function load(items,responses={},popularity={},catalogEditions={}){
+function load(items,responses={},popularity={},catalogEditions={},coverReply){
  const exports={};const calls=[];exports.searchCalls=calls;exports.popularityCalls=[];exports.coverCalls=[];
  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src/lib/book-search.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{
  exports,console,URL,Date,Math,Map,Set,Promise,require:name=>{
@@ -12,7 +12,7 @@ function load(items,responses={},popularity={},catalogEditions={}){
  if(name.includes('book-language'))return require('../supabase/functions/_shared/book-language');
  if(name.includes('book-edition-metadata'))return require('../supabase/functions/_shared/book-edition-metadata');
  if(name.includes('canonical-book-covers'))return{getCanonicalBookCoverRevision:()=>0,getCanonicalBookCover:()=>null,publishCatalogCovers:()=>{},resolveCanonicalBookCover:async()=>null};
- if(name==='./supabase')return{supabase:{functions:{invoke:async(name,{body})=>{if(name==='hardcover-search-popularity'){exports.popularityCalls.push(body);if(popularity instanceof Error)throw popularity;return{data:{popularity:typeof popularity==='function'?await popularity(body):popularity,catalogEditions}};}exports.coverCalls.push(body.volumeIds);return{data:{ok:true,data:{covers:{}}}};}}}};
+ if(name==='./supabase')return{supabase:{functions:{invoke:async(name,{body})=>{if(name==='hardcover-search-popularity'){exports.popularityCalls.push(body);if(popularity instanceof Error)throw popularity;return{data:{popularity:typeof popularity==='function'?await popularity(body):popularity,catalogEditions}};}exports.coverCalls.push(body.volumeIds);return coverReply ?? {data:{ok:true,data:{covers:{}}}};}}}};
  if(name==='./google-books')return{fetchGoogleBooksJson:async url=>{const params=new URL(url).searchParams;const query=params.get('q');calls.push(query);const response=responses[query+':'+params.get('startIndex')]??responses[query]??items;if(response instanceof Error)throw response;return{ok:true,status:200,data:JSON.parse(JSON.stringify(Array.isArray(response)?{items:response}:response))}}};
  if(name==='./book-covers')return{getBookCoverPlan:({imageLinks,existingCoverUrl})=>({primaryUrl:existingCoverUrl??imageLinks?.medium??imageLinks?.thumbnail??null})};
  throw Error(name);
@@ -310,7 +310,7 @@ test('single books beat popular collections after search verifies their identiti
  const early=[];
  const rows=await api.searchNovoriBooks('The Far Shore',0,{onProgress:results=>early.push(results.map(row=>row.id))});
  expect(rows[0].id).toBe('single');
- expect(early).toEqual([]);
+ expect(early[0][0]).toBe('single');
  expect(api.prioritizeBookSearchProducts([set,novel],'The Far Shore').map(row=>row.id)).toEqual(['single','bundle']);
  expect(api.prioritizeBookSearchProducts([novel,set],'The Far Shore box set').map(row=>row.id)).toEqual(['bundle','single']);
 });
@@ -508,7 +508,7 @@ test('verified work aliases in a stack keep the existing draft edition selected 
  expect(api.searchBookIncludesEdition(direct.find(row=>row.id==='original'),'printing')).toBe(false);
 });
 
-test('a labeled ISBNdb result never becomes tappable while its verified series identity is pending', async () => {
+test('a labeled ISBNdb preview resolves to the verified series even when tapped before ratings settle', async () => {
  const title = 'The Well of Ascension';
  const author = 'Brandon Sanderson';
  const alias = book('printing', author, title + ': Book Two of Mistborn');
@@ -521,14 +521,53 @@ test('a labeled ISBNdb result never becomes tappable while its verified series i
  const result = api.searchNovoriBooks(title, 0, { onProgress:preview });
  for (let tick=0; tick<80 && !api.popularityCalls.length; tick++) await Promise.resolve();
  expect(api.popularityCalls).toHaveLength(1);
- expect(preview).not.toHaveBeenCalled();
+ expect(preview).toHaveBeenCalledTimes(1);
+ const [previewBook] = preview.mock.calls[0][0];
+ expect(previewBook.novoriSearch).toMatchObject({pendingKey:expect.any(String), verifySeries:true});
+ let opened = false;
+ const selection = api.resolvePendingSearchBook(previewBook).then(book => { opened = true; return book; });
+ await Promise.resolve();
+ expect(opened).toBe(false);
  finish({ printing:{hardcoverBookId:204,usersCount:8300,rating:4.39,ratingsCount:3512,
    work:{title,isbns:[],series:{id:51,name:'The Original Trilogy',position:2}}} });
  const [item] = await result;
+ expect(await selection).toEqual(item);
  expect(item).toMatchObject({volumeInfo:{title},novoriWork:{hardcoverRating:4.39,
    resolvedSeriesEdition:false,series:{id:51,bookId:204,position:2}}});
  const isbnHit = await api.searchNovoriBookByIsbn(isbn);
  expect(isbnHit.id).toBe('printing');
  expect(isbnHit.novoriWork.series).toBeUndefined();
  expect(api.popularityCalls[1]).not.toHaveProperty('resolveWorks');
+});
+
+test('ordinary title search paints results before both slow covers and ratings', async () => {
+ let finishRatings, finishCovers;
+ const ratings = new Promise(resolve => { finishRatings = resolve; });
+ const covers = new Promise(resolve => { finishCovers = resolve; });
+ const title = 'Days of Quiet';
+ const api = load([book('ordinary','Jane Writer',title)], {}, () => ratings, {}, covers);
+ const preview = jest.fn();
+ let complete = false;
+ const search = api.searchNovoriBooks(title, 0, {onProgress:preview}).then(rows => { complete = true; return rows; });
+ for (let tick=0; tick<80 && !preview.mock.calls.length; tick++) await Promise.resolve();
+ expect(preview).toHaveBeenCalledTimes(1);
+ expect(preview.mock.calls[0][0][0]).toMatchObject({id:'ordinary',volumeInfo:{title},novoriSearch:{pendingKey:expect.any(String)}});
+ expect(api.coverCalls).toEqual([['ordinary']]);
+ expect(api.popularityCalls).toHaveLength(1);
+ expect(complete).toBe(false);
+ finishCovers({data:{ok:true,data:{covers:{}}}});
+ finishRatings({ordinary:{rating:4.2,ratingsCount:60,usersCount:75}});
+ expect((await search)[0]).toMatchObject({id:'ordinary',novoriWork:{hardcoverRating:4.2}});
+});
+
+test('ratings failure releases an ordinary preview without requesting another search', async () => {
+ const title = 'Days of Quiet';
+ const api = load([book('ordinary','Jane Writer',title)], {}, new Error('temporarily unavailable'));
+ let opened;
+ const [result] = await api.searchNovoriBooks(title, 0, {onProgress:rows => {
+   opened = api.resolvePendingSearchBook(rows[0]);
+ }});
+ expect(await opened).toEqual(result);
+ expect(result.novoriSearch).toBeUndefined();
+ expect(api.popularityCalls).toHaveLength(1);
 });

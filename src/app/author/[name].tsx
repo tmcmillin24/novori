@@ -1,7 +1,7 @@
 import { useBrowsingNavigationScroll } from '../../components/BrowsingNavigation';
 import BookSearchRatings from '../../components/BookSearchRatings';
 import BookSearchPageFooter from '../../components/BookSearchPageFooter';
-import { searchSeriesOpening } from '../../lib/discover-book-opening';
+import { searchResultOpening, searchSeriesOpening } from '../../lib/discover-book-opening';
 import { useBookSearchResults } from '../../hooks/use-book-search-results';
 import { displayBookTitle } from '../../lib/book-title';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -148,6 +148,7 @@ export default function AuthorScreen() {
       params: {
         id: book.id,
         ...searchSeriesOpening(book.novoriWork?.series),
+        ...(book.novoriSearch ? searchResultOpening(book) : {}),
         source: 'author',
         ...(coverUrl ? { coverUrl } : {}),
         ...(isbn ? { clickedIsbn: isbn } : {}),

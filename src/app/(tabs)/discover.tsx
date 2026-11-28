@@ -53,13 +53,14 @@ import { initialWindowMetrics, SafeAreaProvider, SafeAreaView } from 'react-nati
 import { NovoriColors } from '../../constants/novori-theme';
 import BookCoverImage from '../../components/BookCoverImage';
 import BookSearchRatings from '../../components/BookSearchRatings';
-import { searchSeriesOpening, type SearchSeriesLink } from '../../lib/discover-book-opening';
+import { searchResultOpening, searchSeriesOpening, type SearchSeriesLink } from '../../lib/discover-book-opening';
 import {
   getNovoriSearchBookCover,
   searchNovoriBooks,
   BOOK_SEARCH_PAGE_SIZE,
   mergeBookSearchPages,
   searchNovoriBookByIsbn,
+  type GoogleBookSearchItem,
 } from '../../lib/book-search';
 import { useNovoriTheme } from '../../context/theme-context';
 import { fetchGoogleBooksJson } from '../../lib/google-books';
@@ -76,50 +77,7 @@ import { supabase } from '../../lib/supabase';
 import { getLibraryMutationVersion } from '../../lib/user-books';
 import { readDiscoverLibrarySnapshot, saveDiscoverLibrarySnapshot, type DiscoverLibraryBook } from '../../lib/discover-library-snapshot';
 
-type GoogleBookItem = {
-  id: string;
-  novoriWork?: {
-    key: string;
-    canonicalTitle: string;
-    primaryAuthor: string;
-    googleBookIds: string[];
-    isbns: string[];
-    hardcoverRating?: number | null;
-    hardcoverRatingsCount?: number | null;
-    hardcoverReviewsCount?: number | null;
-    canonicalCoverUrl?: string | null;
-    series?: SearchSeriesLink;
-    resolvedSeriesEdition?: boolean;
-  };
-
-  volumeInfo: {
-    title?: string;
-    subtitle?: string;
-    authors?: string[];
-    publishedDate?: string;
-    description?: string;
-
-    imageLinks?: {
-      smallThumbnail?: string;
-      thumbnail?: string;
-      small?: string;
-      medium?: string;
-      large?: string;
-      extraLarge?: string;
-    };
-
-    industryIdentifiers?: {
-      type: string;
-      identifier: string;
-    }[];
-
-    pageCount?: number;
-    categories?: string[];
-
-    averageRating?: number;
-    ratingsCount?: number;
-  };
-};
+type GoogleBookItem = GoogleBookSearchItem;
 
 type GoogleBooksResponse = {
   totalItems?: number;
@@ -1545,6 +1503,7 @@ type OpenBookOptions = {
   trustedCover?: boolean;
   discoveryId?: number;
   series?: SearchSeriesLink;
+  searchResult?: GoogleBookItem;
 };
 
 const DiscoverBookCard = memo(
@@ -1622,6 +1581,7 @@ const DiscoverBookCard = memo(
               rating: item.novoriWork?.hardcoverRating,
               ratingsCount: item.novoriWork?.hardcoverRatingsCount,
               series: item.novoriWork?.series,
+              ...(item.novoriSearch ? { searchResult: item } : {}),
               authors:
                 info.authors,
               isbn,
@@ -2929,18 +2889,13 @@ export default function DiscoverScreen() {
       }
 
       setBooks(rankedResults);
-    } catch (err) {
+    } catch {
       if (
         requestId !==
         latestRequestRef.current
       ) {
         return;
       }
-
-      console.error(
-        'Google Books search error:',
-        err
-      );
 
       setError(
         'Could not search books. Please try again.'
@@ -3235,6 +3190,7 @@ export default function DiscoverScreen() {
           params: {
             id: bookId,
             ...searchSeriesOpening(options?.series),
+            ...(options?.searchResult ? searchResultOpening(options.searchResult) : {}),
             source: 'discover',
             ...(options?.subtitle ? { clickedSubtitle: options.subtitle } : {}),
             ...(options?.rating != null ? { clickedRating: String(options.rating) } : {}),

@@ -46,6 +46,9 @@ export function createBookReadCache<T>(ttlMs = 5 * 60_000, maxEntries = 40) {
     }
   };
   return Object.assign(read, {
+    pending(key: string): Promise<T> | undefined {
+      return pending.get(key);
+    },
     peek(key: string): T | undefined {
       const entry = values.get(key);
       return entry && entry.expiresAt > Date.now() ? copy(entry.value) : undefined;

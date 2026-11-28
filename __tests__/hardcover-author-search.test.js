@@ -26,21 +26,33 @@ const edition = (id, isbn, name = title, writer = author, language = 'en') => ({
 const searchDocument = row => ({document:{id:row.id,title:row.title,author_names:row.contributions.map(x=>x.author.name)}});
 const input = {googleBookId:'printing',title,authors:[author],isbns:[aliasIsbn],resolveWork:true,seriesLabelAlias:true};
 
-function makeHandler({ cacheRows = [], editionRows = [], upstream }) {
+function makeHandler({ cacheRows = [], editionRows = [], upstream, claim = async () => ({acquired:true}) }) {
   const providerCalls = [];
   const reads = [];
   const writes = [];
   const cached = new Map();
+  const cacheLookups = [];
   let serve;
-  const makeRow = value => ({response_json:value, expires_at:'2099-01-01', fetched_at:new Date().toISOString()});
+  const makeRow = value => ({response_json:value, expires_at:'2099-01-01', stale_until:'2099-01-01', fetched_at:new Date().toISOString()});
   const admin = {
     from(table) {
       reads.push(table);
-      let rows = table === 'book_api_cache' ? cacheRows.slice() : editionRows.slice();
+      let rows = table === 'book_api_cache' ? [
+        ...cacheRows,
+        ...Array.from(cached, ([key, row]) => ({
+          provider:key.slice(0,key.indexOf(':')), request_key:key.slice(key.indexOf(':')+1), ...row,
+        })),
+      ] : editionRows.slice();
       return {
         select() { return this; },
         eq(column,value) { rows = rows.filter(row=>row[column]===value); return this; },
-        in(column,values) { rows = rows.filter(row=>values.includes(row[column])); return this; },
+        in(column,values) {
+          if (table === 'book_api_cache' && column === 'request_key' && values[0]?.startsWith('search-work-edition:')) {
+            cacheLookups.push(values);
+          }
+          rows = rows.filter(row=>values.includes(row[column]));
+          return this;
+        },
         gt(column,value) { rows = rows.filter(row=>row[column]>value); return this; },
         order() { return this; },
         then(resolve) { return Promise.resolve({data:rows,error:null}).then(resolve); },
@@ -54,8 +66,7 @@ function makeHandler({ cacheRows = [], editionRows = [], upstream }) {
     require(name) {
       if (name.endsWith('/provider-observability.ts')) return {providerTrace:()=>({})};
       if (name.endsWith('/api-cache-guard.ts')) return {
-        claimApiCacheRefresh:async()=>({acquired:true}),
-        waitForApiCacheFill:async()=>null,
+        claimApiCacheRefresh:claim,
       };
       if (name.endsWith('/provider-cache.ts')) return {
         createCacheAdmin:()=>admin, requireReader:async()=>({id:'fixture-reader'}),
@@ -88,7 +99,7 @@ function makeHandler({ cacheRows = [], editionRows = [], upstream }) {
   });
 
   return {
-    providerCalls, reads, writes,
+    providerCalls, reads, writes, cacheLookups,
     async request(books = [input], extra = {resolveWorks:true}) {
       const response = await serve(new Request('https://fixture.test/popularity', {
         method:'POST', body:JSON.stringify({books, allowTitleFallback:true, ...extra}),
@@ -268,4 +279,39 @@ test('an already opened parent series can verify its sequel without a membership
  const {data}=await mock.request();
  expect(data.popularity.printing).toMatchObject({hardcoverBookId:workId,work:{series:{id:51,position:2}}});
  expect(mock.providerCalls).toHaveLength(1);
+});
+
+test('a failed title lookup still returns the ISBN match that was already found', async () => {
+ const first = {...input,googleBookId:'isbn-match',seriesLabelAlias:undefined};
+ const second = {...input,googleBookId:'uncached',title:'A Different Title',isbns:[],seriesLabelAlias:undefined};
+ const mock = makeHandler({upstream:async kind => kind === 'HardcoverByIsbn'
+   ? {data:{books:[book(workId,title,aliasIsbn)]}}
+   : {errors:[{message:'Title service unavailable'}]}});
+ const { status, data } = await mock.request([first,second]);
+ expect(status).toBe(200);
+ expect(data.incomplete).toBe(true);
+ expect(data.popularity).toMatchObject({'isbn-match':{hardcoverBookId:workId,rating:4.39}});
+ expect(data.popularity).not.toHaveProperty('uncached');
+ expect(mock.writes).toHaveLength(1);
+ expect(mock.writes[0].value.value.rating).toBe(4.39);
+});
+
+test('an overlapping refresh serves available matches without polling for every busy book', async () => {
+ const first = {...input,googleBookId:'isbn-match',seriesLabelAlias:undefined};
+ const busy = Array.from({length:22}, (_, i) => ({...input,googleBookId:'busy'+i,
+   title:'Busy Title '+i,isbns:[],seriesLabelAlias:undefined}));
+ const mock = makeHandler({
+   claim:async (_admin,_provider,key)=>({acquired:!key.includes('busytitle')}),
+   upstream:async kind => {
+     expect(kind).toBe('HardcoverByIsbn');
+     return {data:{books:[book(workId,title,aliasIsbn)]}};
+   },
+ });
+ const { status, data } = await mock.request([first,...busy]);
+ expect(status).toBe(200);
+ expect(data.incomplete).toBe(true);
+ expect(Object.keys(data.popularity)).toEqual(['isbn-match']);
+ expect(mock.cacheLookups.map(keys=>keys.length)).toEqual([23,22]);
+ expect(mock.providerCalls).toHaveLength(1);
+ expect(mock.writes).toHaveLength(1);
 });

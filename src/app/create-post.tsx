@@ -102,6 +102,9 @@ type HardcoverSeriesResponse = {
 async function getSeriesMetadata(
   item: GoogleBookSearchItem
 ) {
+  const series = item.novoriWork?.series;
+  if (series) return { name: series.name, position: series.position };
+
   const isbn =
     getNovoriSearchBookIsbn(
       item

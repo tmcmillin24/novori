@@ -15,6 +15,7 @@ import {
 
 export type GoogleBookSearchItem = {
   novoriCatalog?: { reviewsCount?: number | null };
+  novoriSearch?: { pendingKey?: string; verifySeries?: true };
   novoriDetails?: { bookId: string; isbns: string[] };
   novoriPublication?: { title: string; authors?: string[]; releaseDate?: string | null };
   id: string;
@@ -204,14 +205,12 @@ async function attachCatalogSearchCovers(
           body: {
             volumeIds,
           },
+          timeout: 4000,
         }
       );
 
     if (error) {
-      console.warn(
-        'Could not load catalog search covers:',
-        error
-      );
+      if (typeof __DEV__ !== 'undefined' && __DEV__) console.info('[Novori] Search cover metadata unavailable.');
       return;
     }
 
@@ -271,13 +270,8 @@ async function attachCatalogSearchCovers(
           selectedCover,
       };
     }
-  } catch (
-    error
-  ) {
-    console.warn(
-      'Could not load catalog search covers:',
-      error
-    );
+  } catch {
+    if (typeof __DEV__ !== 'undefined' && __DEV__) console.info('[Novori] Search cover metadata unavailable.');
   }
 }
 
@@ -1162,7 +1156,7 @@ async function getHardcoverPopularity(
               allowTitleFallback,
               ...(resolveWorks ? { resolveWorks: true } : {}),
             },
-            timeout: 18000,
+            timeout: 8000,
           }
         );
 
@@ -3102,6 +3096,38 @@ export function peekNovoriBookSearch(title: string) {
   return readCompletedSearch.peek(completedSearchKey(title, 0));
 }
 
+function needsSeriesVerification(book: GoogleBookSearchItem) {
+  if (!canResolveCatalogWork(book) || book.novoriWork?.series || book.novoriWork?.preferredEdition) return false;
+  const title = book.novoriEdition?.originalTitle ?? book.volumeInfo.title ?? '';
+  return stripCatalogSeriesPosition(title) !== title;
+}
+
+function previewSearchWork(book: GoogleBookSearchItem, pendingKey?: string): GoogleBookSearchItem {
+  const verifySeries = needsSeriesVerification(book);
+  if (!pendingKey && !verifySeries) return book;
+  const originalTitle = book.volumeInfo.title;
+  const title = verifySeries ? seriesSearchTitle(book) : originalTitle;
+  return {
+    ...book,
+    novoriSearch: { ...(pendingKey ? {pendingKey} : {}), ...(verifySeries ? {verifySeries: true} : {}) },
+    ...(originalTitle && title !== originalTitle ? {
+      novoriEdition: { ...book.novoriEdition, originalTitle:book.novoriEdition?.originalTitle ?? originalTitle },
+      volumeInfo: { ...book.volumeInfo, title },
+    } : {}),
+  };
+}
+
+// Early cards share the search already in progress. They cannot open or
+// attach a different printing while the known work is still being matched.
+export async function resolvePendingSearchBook(book: GoogleBookSearchItem) {
+  const key = book.novoriSearch?.pendingKey;
+  if (!key) return book;
+  const rows = readCompletedSearch.peek(key) ?? await readCompletedSearch.pending(key);
+  const resolved = rows?.find(row => row.id === book.id) ??
+    rows?.find(row => searchBookIncludesEdition(row, book.id));
+  return resolved ?? { ...book, novoriSearch: book.novoriSearch?.verifySeries ? { verifySeries:true as const } : undefined };
+}
+
 
 export function searchNovoriBooks(searchTerm: string, startIndex = 0, options: {mode?: 'author'; onProgress?: (books: GoogleBookSearchItem[]) => void} = {}) {
   const isbn = !options.mode && /^(?:isbn[:\s]*)?[\dXx -]+$/i.test(searchTerm.trim()) ? normalizeSearchIsbn(searchTerm) : null;
@@ -3330,24 +3356,21 @@ async function loadNovoriBooks(searchTerm: string, startIndex = 0, mode?: 'autho
 
   const resolveWorks = !looksLikeIsbnSearch && (looksLikeAuthorSearch ||
     (!hasEditionSearchIntent(normalizedQuery) && !hasDerivativeSearchIntent(normalizedQuery) && !hasCollectionSearchIntent(normalizedQuery)));
-  const metadata = getHardcoverPopularity(collapsed, true, resolveWorks);
-
-  async function loadCovers(books: GoogleBookSearchItem[]) {
-    for (const book of books) {
-      if (book.novoriWork) book.novoriWork.canonicalCoverUrl = getBestEligibleGoogleWorkCover([book]);
-    }
-    await attachCatalogSearchCovers(books);
-    timing('catalog-covers-ready');
+  for (const book of collapsed) {
+    if (book.novoriWork) book.novoriWork.canonicalCoverUrl = getBestEligibleGoogleWorkCover([book]);
+  }
+  const pendingKey = completedSearchKey(searchTerm, startIndex, mode);
+  if (onProgress && collapsed.length) {
+    // Use locally available artwork. The catalog cover and popularity
+    // requests can update these cards independently of the first paint.
+    onProgress(collapsed.map(book => resolveWorks && canResolveCatalogWork(book) ? previewSearchWork(book, pendingKey) : book));
+    timing('first-results');
   }
 
-  // Exact editions have fixed identities. A work search waits for the
-  // verified series link before its rows become selectable.
-  if (!resolveWorks) {
-    await loadCovers(collapsed);
-    if (collapsed.length) onProgress?.(collapsed);
-  }
-
-  const { popularity, catalogEditions, complete } = await metadata;
+  const coverSeeds = resolveWorks ? collapsed.filter(book => !needsSeriesVerification(book)) : collapsed;
+  const initialCovers = attachCatalogSearchCovers(coverSeeds);
+  const { popularity, catalogEditions, complete } = await getHardcoverPopularity(collapsed, true, resolveWorks);
+  await initialCovers;
   for (const book of collapsed) {
     const counts = popularity[book.id];
     if (!book.novoriWork) continue;
@@ -3361,13 +3384,22 @@ async function loadNovoriBooks(searchTerm: string, startIndex = 0, mode?: 'autho
 
   const books = resolveWorks ? mergeVerifiedSearchWorks(collapsed.map(book =>
     applySearchWork(book, popularity[book.id], catalogEditions[book.id], looksLikeAuthorSearch))) : collapsed;
-  const results = looksLikeAuthorSearch
+  const ranked = looksLikeAuthorSearch
     ? sortAuthorSearchResults(books, searchTerm, exactAuthor)
     : sortTitleSearchResults(books, searchTerm, resolveWorks ? {} : popularity);
+  const results = resolveWorks ? ranked.map(book => previewSearchWork(book)) : ranked;
+
   if (resolveWorks) {
-    await loadCovers(results);
+    const coveredIds = new Set(coverSeeds.map(book => book.id));
+    const remaining = results.filter(book => !coveredIds.has(book.id) &&
+      (!book.novoriWork?.series || book.novoriWork.resolvedSeriesEdition));
+    for (const book of remaining) {
+      if (book.novoriWork) book.novoriWork.canonicalCoverUrl = getBestEligibleGoogleWorkCover([book]);
+    }
+    await attachCatalogSearchCovers(remaining);
     bookWorkDetails.rememberVerified(results);
   }
+  timing('catalog-covers-ready');
   if (!looksLikeAuthorSearch) bookWorkDetails.remember(searchTerm, results);
   timing('ratings-ready');
   if (!complete) incompleteSearchResults.add(results);
@@ -4029,6 +4061,7 @@ export async function resolveHardcoverRating(input: {
             },
           ],
         },
+        timeout: 8000,
       }
     );
 
@@ -4045,6 +4078,10 @@ export async function resolveHardcoverRating(input: {
     response?.popularity?.[
       requestKey
     ];
+
+  if (response.incomplete && (resolved?.rating == null || resolved.rating <= 0) && input.throwOnError) {
+    throw new Error('Hardcover rating lookup is temporarily unavailable.');
+  }
 
   if (
     !resolved ||
