@@ -6,6 +6,7 @@ import { seriesIsbnKey, unknownSeriesLanguage, type ReadingEdition } from './ser
 
 const searchKey = (value: string) => value.normalize('NFKD').toLowerCase()
   .replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const withoutParenthetical = (title: string) => title.replace(/\s+\([^()]+\)\s*$/, '');
 
 type TitlePrefix = { title: string; key: string; remaining: string[] };
 type Search = { title: string; queryKey: string; authorKey?: string; titleKeys: string[]; prefixes: TitlePrefix[] };
@@ -31,7 +32,7 @@ export function seriesSearchQuery(query: string): Search | null {
       if (key.length >= 2 && key !== queryKey && remaining.length) prefixes.push({ title: prefix, key, remaining });
     }
   }
-  const titleKeys = [...new Set([queryKey, ...prefixes.map(prefix => prefix.key)])];
+  const titleKeys = [...new Set([queryKey, searchKey(withoutParenthetical(title)), ...prefixes.map(prefix => prefix.key)])].slice(0, 6);
   return { title, queryKey, titleKeys, prefixes, authorKey: authorField && searchKey(authorField) };
 }
 
@@ -86,16 +87,29 @@ export function scopedSeriesSearchTitles(books: ReadingEdition[], search: Search
   return split ? [split.title, search.title] : [search.title];
 }
 
-export async function readCachedSeriesSearch<T extends ReadingEdition>(admin: SupabaseClient, search: Search) {
+export function searchMatchedEdition<T extends ReadingEdition>(book: T, search: Search): T | null {
+  if (!isSearchableReadingEdition(book)) return null;
+  if (matchesSeriesSearch(book, search)) return book;
+  const title = book.volumeInfo.title!;
+  const alias = withoutParenthetical(title);
+  if (alias === title) return null;
+  const candidate = { ...book, novoriEdition: { ...book.novoriEdition, originalTitle: book.novoriEdition?.originalTitle ?? title },
+    volumeInfo: { ...book.volumeInfo, title: alias } };
+  return matchesSeriesSearch(candidate, search) ? candidate : null;
+}
+
+export async function readVerifiedCatalogSearch<T extends ReadingEdition>(admin: SupabaseClient, search: Search) {
   try {
-    const { data, error } = await admin.rpc('novori_search_cached_series_editions', { p_titles: search.titleKeys });
+    const { data, error } = await admin.rpc('novori_search_verified_catalog_editions', { p_titles: search.titleKeys });
     if (error || !Array.isArray(data)) return [];
     const books = new Map<string, T>();
     for (const { metadata } of data) {
       const book = metadata as T | null;
-      if (!book || !/^[\w-]{1,200}$/.test(book.id) || books.has(book.id) || !matchesSeriesSearch(book, search)) continue;
+      if (!book?.volumeInfo || !/^[\w-]{1,200}$/.test(book.id) || books.has(book.id)) continue;
       const isbns = [book.source?.isbn13, ...(book.volumeInfo.industryIdentifiers ?? []).map(row => row.identifier)];
-      if (isbns.some(seriesIsbnKey)) books.set(book.id, book);
+      if (!isbns.some(seriesIsbnKey)) continue;
+      const candidate = searchMatchedEdition(book, search);
+      if (candidate) books.set(book.id, candidate);
     }
     return [...books.values()];
   } catch {
