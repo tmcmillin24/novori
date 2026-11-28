@@ -25,6 +25,13 @@ function harness() {
       if ((name === 'novori_record_hardcover_request' || name === 'novori_begin_hardcover_request')) { if(errors.usage) return {error:{message:'tracking unavailable'}}; hardcoverRequests++; return {error:null}; }
       if (name === 'novori_claim_google_books_search') { claims++; return { data: [{ allowed: true, global_upstream_count: claims }] }; }
       if (name === 'novori_search_book_catalog_fuzzy') return { data: catalog };
+      if (name === 'novori_search_cached_series_editions') {
+        if (errors.read) return { error: { message: 'offline' } };
+        const current = [...rows].filter(([key, row]) => key.startsWith('hardcover_series:resolved-edition:v1:') &&
+          Date.parse(row.stale_until) > Date.now()).map(([, row]) => row.response_json);
+        return { data: current.filter(book => args.p_titles.includes(book?.volumeInfo?.title?.toLowerCase()))
+          .map(metadata => ({ metadata })) };
+      }
       return { data: null, error: null };
     },
     from(table) {
@@ -397,6 +404,64 @@ test('ISBNdb concurrent search misses coalesce without contacting Google', async
   const results = await Promise.all(Array.from({length:4},()=>h.request('google-books-search',{query:'Campbell Biology'})));
   expect(results.every(r=>r.ok)).toBe(true); expect(h.calls).toHaveLength(1);
   expect(h.calls[0].url).toContain('api2.isbndb.com');
+});
+test('a missing title uses the scoped ISBNdb cache shared with the series resolver', async () => {
+  const h = isbnHarness();
+  const title = 'Curse the Heart';
+  const isbn = '9798195073749';
+  const authors = ['Emily Blackwood'];
+  h.setUpstream(async url => new URL(url).searchParams.get('column') === 'title' ? {
+    books: [isbnBook({ isbn13: isbn, title, authors })], total: 1,
+  } : { books: [isbnBook({ title: 'An Unrelated Book' })], total: 1 });
+  const search = query => h.request('google-books-search', { query });
+
+  const first = await search(title);
+  expect(first.data.items).toContainEqual(expect.objectContaining({id: `nv_${isbn}`, volumeInfo: expect.objectContaining({ title, authors })}));
+  expect(h.isbnRequests).toBe(2);
+  expect((await search(title.toLowerCase())).data).toEqual(first.data);
+  const scoped = await h.load('supabase/functions/_shared/isbndb.ts').isbnDbSearch(h.admin, 'reader', title, 0,
+    { resolvePreferredCover: false, titleOnly: true });
+  expect(scoped.items[0].id).toBe(`nv_${isbn}`);
+  expect(h.isbnRequests).toBe(2);
+  expect(h.hardcoverRequests).toBe(0);
+});
+
+test.each(['Harry Potter', 'J K Rowling', 'inauthor:"J K Rowling"'])('promising first-page results skip the ISBNdb fallback for %s', async query => {
+  const h = isbnHarness();
+  h.setUpstream(async () => ({ books: [isbnBook({ title: 'Harry Potter and the Goblet of Fire', authors: ['J. K. Rowling'] })] }));
+  const result = await h.request('google-books-search', { query });
+  expect(result.data.items).toHaveLength(1);
+  expect(h.isbnRequests).toBe(1);
+});
+
+test('search recovers a verified edition even when the ranked query is already cached empty', async () => {
+  const h = isbnHarness();
+  const isbn = '9798195073749';
+  const title = 'Curse the Heart';
+  const book = { id: `nv_${isbn}`, source: { provider: 'hardcover', isbn13: isbn },
+    volumeInfo: { title, authors: ['Emily Blackwood'], language: 'en' } };
+  const queries = [title, `${title} Emily Blackwood`, `${title} by Emily Blackwood`, 'intitle:"Curse the Heart" inauthor:"Emily Blackwood"'];
+  h.setUpstream(async () => ({ books: [], total: 0 }));
+  for (const query of queries) expect((await h.request('google-books-search', { query })).data.items).toEqual([]);
+  const calls = h.calls.length;
+  await h.api.writeProviderCache(h.admin, 'hardcover_series', 'resolved-edition:v1:23:31', book, 86400000, 7 * 86400000);
+  for (const query of queries) expect((await h.request('google-books-search', { query })).data.items).toEqual([book]);
+  expect(h.calls).toHaveLength(calls);
+  expect((await h.request('google-books-search', { query: `${title} by Other Writer` })).data.items).toEqual([]);
+});
+
+test('an audiobook does not suppress recovery, and the title fallback adds only reading editions', async () => {
+  const h = isbnHarness();
+  const title = 'Curse the Heart';
+  const authors = ['Emily Blackwood'];
+  const foreign = isbnBook({ title, authors, language:'spa' });
+  const audio = isbnBook({ isbn13: '9781601422088', title, authors, binding: 'audiobook' });
+  const reading = isbnBook({ isbn13: '9798195073749', title, authors });
+  h.setUpstream(async url => new URL(url).searchParams.get('column') === 'title' ?
+    {books: [reading, audio, foreign], total: 3} : {books: [audio], total: 1});
+  const result = await h.request('google-books-search', { query: title });
+  expect(result.data.items.map(book => book.id)).toEqual([`nv_${audio.isbn13}`, `nv_${reading.isbn13}`]);
+  expect(h.isbnRequests).toBe(2);
 });
 test('ISBNdb mode blocks accidental direct Google Books requests at the network boundary', async () => {
  const h = isbnHarness();
@@ -775,6 +840,9 @@ test('a verified Hardcover reading edition takes a normal detail route when ISBN
   expect(result.book).toMatchObject({id:`nv_${isbn}`,source:{provider:'hardcover',isbn13:isbn},
     volumeInfo:{title:'Curse The Heart',language:'en'}});
   expect((await h.request('google-books-detail',{volumeId:result.book.id})).data).toEqual(result.book);
+  const search = await h.request('google-books-search', {query:'Curse the Heart by Emily Blackwood'});
+  expect(search.data.items).toEqual([result.book]);
+  expect(h.hardcoverRequests).toBe(1);
   expect((await req(32)).book).toBeNull();
   expect(h.catalogWrites).toEqual([]);
 });

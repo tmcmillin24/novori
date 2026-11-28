@@ -18,7 +18,7 @@ function load(items,responses={},popularity={},catalogEditions={},coverReply){
  throw Error(name);
  }});return exports;
 }
-test.each(['the perfect son freida','the perfect son freida mcfadden','the perfect son mcfadden'])('title plus author query keeps the intended book: %s',async query=>{
+test.each(['the perfect son freida','the perfect son freida mcfadden','the perfect son mcfadden','the perfect son by freida mcfadden'])('title plus author query keeps the intended book: %s',async query=>{
  const api=load([book('wrong1','Other Author'),book('freida','Freida McFadden'),book('wrong2','Another Author')]);
  const rows=await api.searchNovoriBooks(query);expect(rows.map(b=>b.id)).toEqual(['freida']);
 });

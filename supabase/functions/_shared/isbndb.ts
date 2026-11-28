@@ -6,6 +6,7 @@ import { normalizeIsbnDbEdition, isCatalogCollection, isCatalogSupplement, catal
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { cachedProviderValue, createCacheAdmin, fetchJsonWithTimeout, requireReader } from './provider-cache.ts';
 import { recordGoogleBooksInCatalog } from './book-catalog.ts';
+import { matchesSeriesSearch, readCachedSeriesSearch, seriesSearchQuery, shouldTryTitleSearch } from './series-search-recovery.ts';
 
 export const isbnDbEnabled = () => Deno.env.get('NOVORI_BOOK_PROVIDER') === 'isbndb';
 const PROVIDER = 'isbndb';
@@ -228,6 +229,29 @@ export async function isbnDbSearch(admin: SupabaseClient, userId: string, query:
   return { ...response, items: response.items.map(normalizeIsbnDbEdition) };
 }
 
+async function searchCatalog(admin: SupabaseClient, userId: string, query: string, startIndex: number) {
+  const isbnText = typeof query === 'string' ? query.replace(/^isbn:/i, '').trim() : '';
+  const search = startIndex === 0 && typeof query === 'string' && query.length <= 200 &&
+    !validIsbn13(isbnText) && !isbn13From10(isbnText) ? seriesSearchQuery(query) : null;
+  if (!search) return isbnDbSearch(admin, userId, query, startIndex);
+
+  const cachedSeries = readCachedSeriesSearch<Book>(admin, search);
+  const ranked = await isbnDbSearch(admin, userId, query, startIndex).catch(async error => {
+    if ((await cachedSeries).length === 0) throw error;
+    return { items: [] as Book[], totalItems: 0 };
+  });
+  let recovered = await cachedSeries;
+  if (!recovered.length && shouldTryTitleSearch(ranked.items, search)) {
+    // Reuse the exact title query and quota controls that the series resolver
+    // uses. Ordinary matches avoid the second provider lookup entirely.
+    const scoped = await isbnDbSearch(admin, userId, search.title, 0, { resolvePreferredCover: false, titleOnly: true }).catch(() => null);
+    recovered = (scoped?.items ?? []).filter(book => matchesSeriesSearch(book, search));
+  }
+  const items = [...new Map([...ranked.items, ...recovered.map(normalizeIsbnDbEdition)].map(book => [book.id, book])).values()];
+  // Extra exact hits do not shift the provider's page boundaries.
+  return { items, totalItems: ranked.totalItems || items.length };
+}
+
 async function detail(admin: SupabaseClient, userId: string, id: string) {
   if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new Error('Invalid book identifier.');
   const { data: rows, error } = await admin.from('book_editions')
@@ -272,7 +296,7 @@ export async function handleIsbnDbRequest(request: Request, kind: 'search' | 'de
     try { user = await requireReader(admin, request); } catch { return json({ ok: false, status: 401, error: 'A valid reader session is required.' }, 401); }
     const body = await request.json();
     let data: unknown;
-    if (kind === 'search') data = await isbnDbSearch(admin, user.id, body.query, body.startIndex ?? 0);
+    if (kind === 'search') data = await searchCatalog(admin, user.id, body.query, body.startIndex ?? 0);
     else if (kind === 'detail') {
       data = await detail(admin, user.id, body.volumeId);
       if (!data) return json({ ok: false, status: 404, error: 'This book edition is unavailable.' });

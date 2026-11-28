@@ -1191,7 +1191,7 @@ function compareBookPopularity(
 function matchesTitleAndAuthorQuery(book: GoogleBookSearchItem, normalizedQuery: string) {
   const title = getCanonicalWorkTitleForBook(book);
   if (!title || !normalizedQuery.startsWith(`${title} `)) return false;
-  const authorTerms = normalizedQuery.slice(title.length + 1).split(' ').filter(Boolean);
+  const authorTerms = normalizedQuery.slice(title.length + 1).replace(/^by\s+/, '').split(' ').filter(Boolean);
   return authorTerms.length > 0 && (book.volumeInfo.authors ?? []).some(author => {
     const words = normalizeTitle(author).split(' ');
     return authorTerms.every(term => words.some(word => word.startsWith(term)));
@@ -1205,7 +1205,7 @@ function getTitleAuthorRefinementQuery(books: GoogleBookSearchItem[], normalized
     .sort((a, b) => b.length - a.length);
   const title = titles[0];
   if (!title) return null;
-  const author = normalizedQuery.slice(title.length + 1);
+  const author = normalizedQuery.slice(title.length + 1).replace(/^by\s+/, '');
   const terms = author.split(' ').filter(Boolean);
   if (terms.length < 1 || terms.length > 4 || terms.some(term => term.length < 2)) return null;
   return `intitle:"${title}" inauthor:"${author}"`;
