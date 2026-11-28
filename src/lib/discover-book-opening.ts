@@ -1,5 +1,24 @@
 import type { GoogleBookSearchItem } from './book-search';
 
+export type SearchSeriesLink = {
+  id: number;
+  name: string;
+  bookId: number;
+  position: number | null;
+  isbns: string[];
+};
+
+export function searchSeriesOpening(series?: SearchSeriesLink) {
+  if (!series) return {};
+  return {
+    id: `hc_series_${series.bookId}`,
+    seriesLookupId: String(series.id),
+    seriesPreviewName: series.name,
+    seriesLookupIsbns: series.isbns.slice(0, 20).join(','),
+    ...(typeof series.position === 'number' ? { seriesPreviewPosition: String(series.position) } : {}),
+  };
+}
+
 export type BookDetailParams = {
   id: string;
   source?: string;

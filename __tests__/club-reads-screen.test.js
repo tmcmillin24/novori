@@ -1,4 +1,5 @@
 jest.mock('../src/components/UiSheet',()=>require('./helpers/ui-sheet-mock.cjs'));
+jest.mock('../src/lib/supabase',()=>({supabase:{}}));
 import React from 'react';
 import renderer,{act} from 'react-test-renderer';
 import EditClubReadScreen from '../src/app/edit-club-read';

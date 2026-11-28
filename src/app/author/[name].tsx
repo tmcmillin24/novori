@@ -1,6 +1,7 @@
 import { useBrowsingNavigationScroll } from '../../components/BrowsingNavigation';
 import BookSearchRatings from '../../components/BookSearchRatings';
 import BookSearchPageFooter from '../../components/BookSearchPageFooter';
+import { searchSeriesOpening } from '../../lib/discover-book-opening';
 import { useBookSearchResults } from '../../hooks/use-book-search-results';
 import { displayBookTitle } from '../../lib/book-title';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -140,12 +141,13 @@ export default function AuthorScreen() {
 
   function openBook(result: AuthorBookResult) {
     const { book, rating, ratingsCount } = result;
-    const coverUrl = getNovoriSearchBookCover(book);
+    const coverUrl = book.novoriWork?.series && !book.novoriWork.resolvedSeriesEdition ? null : getNovoriSearchBookCover(book);
     const isbn = getNovoriSearchBookIsbn(book);
     router.push({
       pathname: '/book/[id]',
       params: {
         id: book.id,
+        ...searchSeriesOpening(book.novoriWork?.series),
         source: 'author',
         ...(coverUrl ? { coverUrl } : {}),
         ...(isbn ? { clickedIsbn: isbn } : {}),

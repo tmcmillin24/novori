@@ -16,10 +16,10 @@ import { syncEditionPages } from '../../../lib/edition-page-loader';
 import BookArtworkReportButton from '../../../components/BookArtworkReportButton';
 import { applyEditionPages, subscribeEditionPages, rememberEditionPages } from '../../../lib/edition-pages';
 import { normalizeBookGenres } from '../../../../supabase/functions/_shared/book-genres';
-import { cleanCatalogBookTitle, displayBookTitle, normalizeCatalogAuthor, isCatalogCollection, isCatalogSupplement } from '../../../../supabase/functions/_shared/book-edition-metadata';
-import { peekSeriesEdition, readSeriesEdition } from '../../../lib/series-edition-cache';
+import { cleanCatalogBookTitle, displayBookTitle, normalizeCatalogAuthor, isCatalogCollection, isCatalogSupplement, stripCatalogSeriesPosition } from '../../../../supabase/functions/_shared/book-edition-metadata';
+import { peekSeriesEdition } from '../../../lib/series-edition-cache';
 import { localCacheLog } from '../../../lib/cache-terminal-log';
-import { resolveSeriesOpening } from '../../../lib/series-book-opening';
+import { readNovoriSeriesBook } from '../../../lib/series-book-selection';
 import { rememberDiscoveryBookId } from '../../../lib/discovery-books';
 import { formatBookDescription, preserveBookDescription } from '../../../lib/book-description';
 import { getDisplayedReadingStatus, type ConfirmedReadingStatus } from '../../../lib/reading-status-display';
@@ -74,7 +74,6 @@ import { supabase } from '../../../lib/supabase';
 import {
   resolveHardcoverRating,
   type ResolvedHardcoverRating,
-  peekNovoriBookSearch,
   searchNovoriBookWorkMetadata,
 } from '../../../lib/book-search';
 import {
@@ -1094,6 +1093,12 @@ function SeriesBookPreview({params, failed, onRetry}: {params: BookDetailParams;
   );
 }
 
+function presentSeriesEdition(book: GoogleBook): GoogleBook {
+  const title = book.volumeInfo.title;
+  const displayTitle = title && stripCatalogSeriesPosition(title);
+  return displayTitle && displayTitle !== title ? { ...book, volumeInfo: { ...book.volumeInfo, title: displayTitle } } : book;
+}
+
 function SeriesBookOpeningRoute({params}: {params: BookDetailParams}) {
   const router = useRouter();
   const [snapshot] = useState(() => seriesOpeningSnapshots.get(params.id));
@@ -1112,16 +1117,9 @@ function SeriesBookOpeningRoute({params}: {params: BookDetailParams}) {
       return;
     }
     const member = {title:params.clickedTitle ?? '', authors, isbns:(params.seriesLookupIsbns ?? '').split(',').slice(0,20)};
-    void readSeriesEdition(seriesId, bookId, () =>
-      resolveSeriesOpening<GoogleBook>(member, params.seriesPreviewName ?? '', peekNovoriBookSearch, async () => {
-        const {data,error} = await supabase.functions.invoke<{book: GoogleBook | null}>('hardcover-series', {
-          body:{mode:'resolve-edition',seriesId,bookId}, timeout:18000,
-        });
-        if (error || !data || !('book' in data)) throw error ?? new Error('Edition lookup was incomplete');
-        return data.book;
-      }, searchNovoriBookWorkMetadata)).then(({ value: book, fromCache }) => {
+    void readNovoriSeriesBook({ seriesId, bookId, seriesName: params.seriesPreviewName ?? '', member }).then(({ value: book, fromCache }) => {
         localCacheLog('series-edition', fromCache ? 'HIT' : 'MISS');
-        if (active) setResult({book,failed:false});
+        if (active) setResult({book:book && presentSeriesEdition(book),failed:false});
       }, () => {
         if (active) setResult({book:null,failed:true});
       });
@@ -1149,6 +1147,7 @@ function SeriesBookOpeningRoute({params}: {params: BookDetailParams}) {
     clickedTitle:book.volumeInfo.title ?? params.clickedTitle,
     clickedAuthors:JSON.stringify(book.volumeInfo.authors ?? authors),
     clickedIsbn:getBookISBN(book),
+    clickedRating:params.clickedRating, clickedRatingsCount:params.clickedRatingsCount,
   }}/>;
 }
 
@@ -1195,6 +1194,8 @@ function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId,
   } = params;
   const discoverClickedAuthors = useMemo(() => openingAuthors(clickedAuthors), [clickedAuthors]);
   const opening = useMemo(() => discoverOpening(params, discoverClickedAuthors), [params, discoverClickedAuthors]);
+  const seriesSearchRating = seriesLookupId ? opening?.rating : undefined;
+  const seriesSearchRatingsCount = seriesLookupId ? opening?.ratingsCount : undefined;
   const [detailAttempt, setDetailAttempt] = useState(0);
   const [synopsisLoading, setSynopsisLoading] = useState(false);
 
@@ -1504,7 +1505,8 @@ function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId,
             onWorkDetails: enriched => {
               latestWorkDetails = enriched;
               if (active && coreReady && enriched.id === openingBookId) {
-                setBook(current => preserveBookDescription(applyEditionPages(enriched), current));
+                const details = seriesLookupId ? presentSeriesEdition(enriched) : enriched;
+                setBook(current => preserveBookDescription(applyEditionPages(details), current));
               }
             },
           }
@@ -1519,9 +1521,7 @@ function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId,
           throw new Error(`Google Books request failed: ${response.status}`);
         }
 
-        const shouldCanonicalizeWork =
-          canonicalizeWork ===
-            '1';
+        const shouldCanonicalizeWork = !seriesLookupId && canonicalizeWork === '1';
 
         const resolvedBook =
           shouldCanonicalizeWork
@@ -1532,8 +1532,7 @@ function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId,
                 clickedIsbn,
                 true
               )
-            : source ===
-                'discover'
+            : source === 'discover' && !seriesLookupId
               ? await resolveClickedDiscoverBook(
                   data,
                   clickedTitle,
@@ -1541,7 +1540,7 @@ function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId,
                   clickedIsbn,
                   false
                 )
-              : data;
+              : seriesLookupId ? presentSeriesEdition(data) : data;
 
         if (!resolvedBook) {
           throw new Error(
@@ -1556,7 +1555,8 @@ function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId,
         void syncEditionPages(resolvedBook).catch(() => {});
         openingBookId = resolvedBook.id;
         coreReady = true;
-        const detailRecord = latestWorkDetails && latestWorkDetails.id === resolvedBook.id ? latestWorkDetails : resolvedBook;
+        const enrichedDetails = latestWorkDetails && latestWorkDetails.id === resolvedBook.id ? latestWorkDetails : resolvedBook;
+        const detailRecord = seriesLookupId ? presentSeriesEdition(enrichedDetails) : enrichedDetails;
         const initialDetails = applyEditionPages(preserveBookDescription(
           preserveBookDescription(detailRecord, resolvedBook), initialBook,
         ));
@@ -1663,10 +1663,12 @@ function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId,
 
           try {
             const work = initialDetails.novoriWork;
-            if (work?.hardcoverBookId && typeof work.hardcoverRating === 'number') {
+            const workRating = work?.hardcoverBookId ? work.hardcoverRating : null;
+            const verifiedRating = workRating ?? seriesSearchRating;
+            if (typeof verifiedRating === 'number') {
               if (active) {
-                setHardcoverRating(work.hardcoverRating);
-                setHardcoverRatingsCount(work.hardcoverRatingsCount ?? null);
+                setHardcoverRating(verifiedRating);
+                setHardcoverRatingsCount(workRating != null ? work?.hardcoverRatingsCount ?? null : seriesSearchRatingsCount ?? null);
               }
               return;
             }
@@ -1833,6 +1835,8 @@ function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId,
     initialBook,
     seriesLookupId,
     seriesMemberId,
+    seriesSearchRating,
+    seriesSearchRatingsCount,
   ]);
 
   useFocusEffect(

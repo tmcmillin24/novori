@@ -2,7 +2,7 @@ import { audioEditionPenalty, isCatalogCollection, isCatalogSupplement, isCatalo
 import { isEnglishBookLanguage } from './book-language.ts';
 import { memberMatches, seriesMemberKeys } from './series-membership-cache.ts';
 import { preferredSeriesWork } from './series-lookup.ts';
-import { seriesIsbnKey, type ReadingEdition } from './series-reading-edition.ts';
+import { seriesIsbnKey, unknownSeriesLanguage, type ReadingEdition } from './series-reading-edition.ts';
 import { isCorrectedSeriesId } from './verified-series-corrections.ts';
 
 type SearchWork = { title: string; authors: string[]; isbns: string[] };
@@ -26,12 +26,12 @@ function isbnKeys(values: (string | null | undefined)[]) {
   return new Set(values.map(value => seriesIsbnKey(value ?? undefined)).filter((value): value is string => Boolean(value)));
 }
 
-async function freshSeriesRows(admin: CacheAdmin, keys: string[]) {
+async function readSeriesRows(admin: CacheAdmin, keys: string[], until: 'expires_at' | 'stale_until' = 'expires_at') {
   const rows = new Map<string, unknown>();
   for (let offset = 0; offset < keys.length; offset += 80) {
     const { data, error } = await admin.from('book_api_cache').select('request_key,response_json')
       .eq('provider', 'hardcover_series').in('request_key', keys.slice(offset, offset + 80))
-      .gt('expires_at', new Date().toISOString());
+      .gt(until, new Date().toISOString());
     if (error) throw error;
     for (const row of data ?? []) rows.set(row.request_key, row.response_json);
   }
@@ -41,9 +41,13 @@ async function freshSeriesRows(admin: CacheAdmin, keys: string[]) {
 /** Reuse series identities in one batch. Older index rows point to the cached list. */
 export async function readSearchSeriesMembers(admin: CacheAdmin, works: SearchWork[]) {
   const keys = works.map(work => seriesMemberKeys(work));
-  const rows = await freshSeriesRows(admin, [...new Set<string>(keys.flat())]);
+  const preferredWorks = works.map(preferredSeriesWork);
+  const preferredKeys = preferredWorks.map(work => work
+    ? [...new Set([work.position, 1])].map(position => `series:v7:${work.slug}:${position}`)
+    : []);
+  const rows = await readSeriesRows(admin, [...new Set([...keys.flat(), ...preferredKeys.flat()])]);
   const memberships = works.map((work, index) => {
-    const preferred = preferredSeriesWork(work);
+    const preferred = preferredWorks[index];
     return keys[index].map((key: string) => rows.get(key) as Membership | undefined).filter(
       (fact: Membership | undefined): fact is Membership => Boolean(fact?.member &&
         validId(fact.series?.id) && (!preferred || fact.series.slug === preferred.slug) &&
@@ -52,7 +56,7 @@ export async function readSearchSeriesMembers(admin: CacheAdmin, works: SearchWo
   });
   const sourceKeys = [...new Set<string>(memberships.flat().flatMap((fact: Membership) =>
     !validId(fact.member.id) && fact.sourceKey?.startsWith('series:') ? [fact.sourceKey] : []))];
-  const sources = await freshSeriesRows(admin, sourceKeys);
+  const sources = await readSeriesRows(admin, sourceKeys);
 
   return memberships.map((facts: Membership[], index) => {
     const matches = facts.flatMap(fact => {
@@ -63,6 +67,15 @@ export async function readSearchSeriesMembers(admin: CacheAdmin, works: SearchWo
         memberMatches(book, works[index], fact.series.name));
       return member ? [{ ...fact, member }] : [];
     });
+    // A verified parent series list can be available before the index is written.
+    const preferred = preferredWorks[index];
+    for (const key of preferredKeys[index]) {
+      const cached = rows.get(key) as SeriesSource | undefined;
+      if (!preferred || cached?.series?.slug !== preferred.slug || !validId(cached.series.id) || !Array.isArray(cached.books)) continue;
+      const member = cached.books.find(book => validId(book.id) && book.position === preferred.position &&
+        memberMatches(book, works[index], cached.series.name));
+      if (member) return { series: cached.series, member, sourceKey: key };
+    }
     const isbns = isbnKeys(works[index].isbns);
     const exact = matches.filter(({ member }) => [...isbnKeys(member.isbns ?? [])].some(isbn => isbns.has(isbn)));
     const candidates = exact.length ? exact : matches;
@@ -77,8 +90,10 @@ function editionIsbns(edition: CachedEdition) {
 }
 
 function matchesCachedEdition(edition: CachedEdition | undefined, work: RankedWork, linkedIsbns?: Set<string>) {
+  const language = edition?.volumeInfo?.language;
+  const acceptedLanguage = isEnglishBookLanguage(language) || (work.seriesId && !linkedIsbns && unknownSeriesLanguage(language));
   if (!edition?.volumeInfo?.title || !/^[\w-]{1,200}$/.test(edition.id ?? '') ||
-      !isEnglishBookLanguage(edition.volumeInfo.language) || audioEditionPenalty(edition) ||
+      !acceptedLanguage || audioEditionPenalty(edition) ||
       isCatalogCollection(edition) || isCatalogSupplement(edition) || isCatalogAdaptation(edition)) return false;
   const title = stripCatalogSeriesPosition(edition.volumeInfo.title);
   const authors = edition.volumeInfo.authors ?? [];
@@ -90,15 +105,19 @@ function matchesCachedEdition(edition: CachedEdition | undefined, work: RankedWo
 /** Read real, linked editions only. A cached search must never invent a library ISBN. */
 export async function readSearchWorkEditions(admin: CacheAdmin, works: RankedWork[]) {
   const seriesKeys = works.map(work => work.seriesId ? `resolved-edition:v1:${work.seriesId}:${work.hardcoverBookId}` : '');
-  const resolved = await freshSeriesRows(admin, [...new Set(seriesKeys.filter(Boolean))]);
+  const wantedSeriesKeys = [...new Set(seriesKeys.filter(Boolean))];
+  const resolved = await readSeriesRows(admin, wantedSeriesKeys);
+  const stale = await readSeriesRows(admin, wantedSeriesKeys.filter(key => !resolved.get(key)), 'stale_until');
   const matchSets = works.map(work => isbnKeys(work.isbns));
   const preferred = works.map((work, index) => {
-    const edition = resolved.get(seriesKeys[index]) as CachedEdition | undefined;
+    const edition = (resolved.get(seriesKeys[index]) ?? stale.get(seriesKeys[index])) as CachedEdition | undefined;
     // This key already identifies a verified series opening. Its edition may
     // have been resolved by title when Hardcover's original ISBNs were sparse.
     return matchesCachedEdition(edition, work) ? edition : undefined;
   });
-  const isbns = [...new Set(works.flatMap((work, index) => preferred[index] ? [] : work.isbns))];
+  // A different catalog printing might be legitimate, but only the series
+  // resolver selects the reading edition for a known series work.
+  const isbns = [...new Set(works.flatMap(work => work.seriesId ? [] : work.isbns))];
   const rows: EditionRow[] = [];
   for (const column of ['isbn_13', 'isbn_10'] as const) {
     const values = isbns.filter(isbn => isbn.length === (column === 'isbn_13' ? 13 : 10));
@@ -113,7 +132,7 @@ export async function readSearchWorkEditions(admin: CacheAdmin, works: RankedWor
 
   return works.map((work, index) => {
     let edition = preferred[index];
-    if (!edition) {
+    if (!edition && !work.seriesId) {
       const isbns = matchSets[index];
       const row = rows.find(row => {
         const candidate = { ...row.metadata, id: row.provider_book_id };
@@ -129,6 +148,7 @@ export async function readSearchWorkEditions(admin: CacheAdmin, works: RankedWor
     const { title, subtitle, authors, language, publishedDate, imageLinks, industryIdentifiers } = edition.volumeInfo;
     return {
       isbns: [...editionIsbns(edition)],
+      resolvedSeriesEdition: Boolean(preferred[index]),
       book: { id: edition.id, source: edition.source, novoriEdition: edition.novoriEdition,
         volumeInfo: { title, subtitle, authors, language, publishedDate, imageLinks, industryIdentifiers } },
     };

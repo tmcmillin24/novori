@@ -56,7 +56,7 @@ test('a series tap navigates immediately without waiting on an edition lookup',(
 });
 
 test('the destination keeps its book visible during lookup and enables details only after verification',async()=>{
- const routeCode=source.slice(source.indexOf('function SeriesBookOpeningRoute('),source.indexOf('export default function BookDetailsRoute('));
+ const routeCode=source.slice(source.indexOf('function presentSeriesEdition('),source.indexOf('export default function BookDetailsRoute('));
  const states=[], effects=[], exports={};
  let cursor=0;
  const params={id:'hc_series_24',source:'library',clickedTitle:'Curse The Heart',seriesPreviewName:'Mystics of Ashora',
@@ -65,22 +65,26 @@ test('the destination keeps its book visible during lookup and enables details o
  const book={id:'nv_9781958968123',volumeInfo:{title:'Curse The Heart',authors:['Emily Blackwood'],language:'en'}};
  let finish;
  const response=new Promise(resolve=>{finish=resolve;});
- const supabase={functions:{invoke:jest.fn(()=>response)}};
+ const readNovoriSeriesBook=jest.fn(()=>response.then(({data})=>({value:data.book,fromCache:false})));
  vm.runInNewContext(ts.transpileModule(routeCode+'\nexports.open=SeriesBookOpeningRoute;',
   {fileName:'route.tsx',compilerOptions:{jsx:ts.JsxEmit.React,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{
-   exports,supabase,peekNovoriBookSearch:jest.fn(),searchNovoriBookWorkMetadata:jest.fn(),useRouter:()=>({}),useMemo:fn=>fn(),useEffect:fn=>effects.push(fn),
+   exports,useRouter:()=>({}),useMemo:fn=>fn(),useEffect:fn=>effects.push(fn),
    useState(initial){const key=cursor++; if(!(key in states)) states[key]=typeof initial==='function'?initial():initial;return [states[key],value=>{states[key]=value;}];},
    React:{createElement:(type,props)=>({type,props})},
    seriesOpeningSnapshots:new Map([[params.id,snapshot]]),openingAuthors:JSON.parse,
    BookDetailLoading:'loading',SeriesBookPreview:'preview',BookDetailsScreen:'details',
-   readSeriesEdition:(_series,_book,load)=>load().then(value=>({value,fromCache:false})),localCacheLog:jest.fn(),resolveSeriesOpening:(_member,_series,_search,load)=>load(),
+   readNovoriSeriesBook,localCacheLog:jest.fn(),
+   stripCatalogSeriesPosition:require('../supabase/functions/_shared/book-edition-metadata').stripCatalogSeriesPosition,
    secureGoogleBooksImageUrl:value=>value,getValidatedHighResolutionCover:()=>undefined,getBookISBN:()=> '9781958968123',
  });
  const initial=exports.open({params});
  expect(initial).toMatchObject({type:'loading',props:{title:'Curse The Heart'}});
- expect(supabase.functions.invoke).not.toHaveBeenCalled();
+ expect(readNovoriSeriesBook).not.toHaveBeenCalled();
  effects.shift()();
- expect(supabase.functions.invoke.mock.calls[0][1].body).toEqual({mode:'resolve-edition',seriesId:7,bookId:24});
+ expect(readNovoriSeriesBook).toHaveBeenCalledWith({
+  seriesId:7, bookId:24, seriesName:'Mystics of Ashora',
+  member:{title:'Curse The Heart',authors:['Emily Blackwood'],isbns:['9781958968123']},
+ });
  finish({data:{book}});
  for(let n=0;n<10;n++)await Promise.resolve();
  cursor=0;
