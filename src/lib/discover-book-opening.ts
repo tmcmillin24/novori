@@ -32,7 +32,7 @@ export function openingAuthors(raw?: string): string[] {
 // Display hints for this visit only. They must never be written into the detail cache
 // or used in place of the catalog's verified edition for reports or library writes.
 export function discoverOpening(params: BookDetailParams, authors: string[]) {
-  if (params.source !== 'discover' || !params.id || typeof params.clickedTitle !== 'string' || !params.clickedTitle.trim()) return null;
+  if ((params.source !== 'discover' && params.source !== 'author') || !params.id || typeof params.clickedTitle !== 'string' || !params.clickedTitle.trim()) return null;
   const isbn = !params.discoveryId && params.clickedIsbn;
   const book: Pick<GoogleBookSearchItem, 'id' | 'volumeInfo'> = {
     id: params.id,

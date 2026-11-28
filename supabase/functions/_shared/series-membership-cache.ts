@@ -49,7 +49,7 @@ export async function cacheSeriesMembership(admin: any, payload: any, sourceKey:
   for (const book of payload.books) if (book.position != null && book.authors?.length) {
    const preferred = preferredSeriesWork(book);
    if (preferred && payload.series.slug !== preferred.slug) continue;
-   for (const request_key of seriesMemberKeys(book)) facts.set(request_key,{series:payload.series,member:{title:book.title,authors:book.authors,position:book.position,isbns:book.isbns},sourceKey});
+   for (const request_key of seriesMemberKeys(book)) facts.set(request_key,{series:payload.series,member:{id:book.id,title:book.title,authors:book.authors,position:book.position,isbns:book.isbns},sourceKey});
   }
   const keys = [...facts.keys()];
   if (!keys.length) return;

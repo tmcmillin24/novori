@@ -1,4 +1,7 @@
 import { useBrowsingNavigationScroll } from '../../components/BrowsingNavigation';
+import BookSearchRatings from '../../components/BookSearchRatings';
+import BookSearchPageFooter from '../../components/BookSearchPageFooter';
+import { useBookSearchResults } from '../../hooks/use-book-search-results';
 import { displayBookTitle } from '../../lib/book-title';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import BookCoverImage from '../../components/BookCoverImage';
@@ -8,7 +11,6 @@ import {
   useRouter,
 } from 'expo-router';
 import {
-  useEffect,
   useMemo,
   useState,
 } from 'react';
@@ -18,47 +20,11 @@ import { NovoriColors } from '../../constants/novori-theme';
 import { useNovoriTheme } from '../../context/theme-context';
 import {
   AuthorBookResult,
-  searchAuthorBooks,
+  authorBookResults,
+  getNovoriSearchBookCover,
+  getNovoriSearchBookIsbn,
   compareAuthorBookPopularity,
 } from '../../lib/book-search';
-
-function getCoverUrl(
-  result: AuthorBookResult
-) {
-  const images =
-    result.book.volumeInfo
-      .imageLinks;
-
-  return (
-    images?.extraLarge ??
-    images?.large ??
-    images?.medium ??
-    images?.thumbnail ??
-    images?.smallThumbnail ??
-    null
-  )?.replace(
-    'http://',
-    'https://'
-  ) ??
-  null;
-}
-
-function formatCount(
-  count: number
-) {
-  return new Intl.NumberFormat(
-    'en-US',
-    {
-      notation:
-        count >= 10000
-          ? 'compact'
-          : 'standard',
-      maximumFractionDigits: 1,
-    }
-  ).format(
-    count
-  );
-}
 
 export default function AuthorScreen() {
   const browsingScroll = useBrowsingNavigationScroll();
@@ -99,29 +65,11 @@ export default function AuthorScreen() {
       [name]
     );
 
-  const [
-    books,
-    setBooks,
-  ] =
-    useState<
-      AuthorBookResult[]
-    >([]);
-
-  const [
-    loading,
-    setLoading,
-  ] =
-    useState(
-      true
-    );
-
-  const [
-    error,
-    setError,
-  ] =
-    useState(
-      ''
-    );
+  const { results, busy: loading, error, submit, pagination } = useBookSearchResults(true, authorName, 'author');
+  const books = useMemo(() => authorBookResults(results, {
+    excludeGoogleBookId: currentBookId,
+    excludeTitle: currentTitle,
+  }), [results, currentBookId, currentTitle]);
 
   const [
     sortMode,
@@ -146,7 +94,7 @@ export default function AuthorScreen() {
           sortMode ===
           'popularity'
         ) {
-          return sorted.sort(compareAuthorBookPopularity);
+          return sorted;
         }
 
         return sorted.sort(
@@ -190,149 +138,21 @@ export default function AuthorScreen() {
       ]
     );
 
-  useEffect(
-    () => {
-      let cancelled =
-        false;
-
-      async function load() {
-        if (
-          !authorName
-        ) {
-          setBooks(
-            []
-          );
-          setLoading(
-            false
-          );
-          return;
-        }
-
-        try {
-          setLoading(
-            true
-          );
-          setError(
-            ''
-          );
-
-          const results =
-            await searchAuthorBooks(
-              authorName,
-              {
-                excludeGoogleBookId:
-                  currentBookId,
-                excludeTitle:
-                  currentTitle,
-                onProgress: (
-                  progressiveResults
-                ) => {
-                  if (
-                    cancelled
-                  ) {
-                    return;
-                  }
-
-                  setBooks(
-                    progressiveResults
-                  );
-                  setLoading(
-                    false
-                  );
-                },
-              }
-            );
-
-          if (
-            !cancelled
-          ) {
-            setBooks(
-              results
-            );
-          }
-        } catch (
-          loadError
-        ) {
-          console.error(
-            'Could not load author books:',
-            loadError
-          );
-
-          if (
-            !cancelled
-          ) {
-            setError(
-              'Novori could not load this author’s books. Please try again.'
-            );
-          }
-        } finally {
-          if (
-            !cancelled
-          ) {
-            setLoading(
-              false
-            );
-          }
-        }
-      }
-
-      void load();
-
-      return () => {
-        cancelled =
-          true;
-      };
-    },
-    [
-      authorName,
-      currentBookId,
-      currentTitle,
-    ]
-  );
-
-  function openBook(
-    result:
-      AuthorBookResult
-  ) {
-    const book =
-      result.book;
-
-    const coverUrl =
-      getCoverUrl(
-        result
-      );
-
+  function openBook(result: AuthorBookResult) {
+    const { book, rating, ratingsCount } = result;
+    const coverUrl = getNovoriSearchBookCover(book);
+    const isbn = getNovoriSearchBookIsbn(book);
     router.push({
-      pathname:
-        '/book/[id]',
+      pathname: '/book/[id]',
       params: {
-        id:
-          book.id,
-        source:
-          'author',
-        ...(coverUrl
-          ? {
-              coverUrl,
-            }
-          : {}),
-        ...(book.volumeInfo
-          .title
-          ? {
-              clickedTitle:
-                book.volumeInfo
-                  .title,
-            }
-          : {}),
-        ...(book.volumeInfo
-          .authors?.length
-          ? {
-              clickedAuthors:
-                JSON.stringify(
-                  book.volumeInfo
-                    .authors
-                ),
-            }
-          : {}),
+        id: book.id,
+        source: 'author',
+        ...(coverUrl ? { coverUrl } : {}),
+        ...(isbn ? { clickedIsbn: isbn } : {}),
+        ...(book.volumeInfo.title ? { clickedTitle: book.volumeInfo.title } : {}),
+        ...(book.volumeInfo.authors?.length ? { clickedAuthors: JSON.stringify(book.volumeInfo.authors) } : {}),
+        ...(rating !== null ? { clickedRating: String(rating) } : {}),
+        ...(ratingsCount !== null ? { clickedRatingsCount: String(ratingsCount) } : {}),
       },
     });
   }
@@ -347,10 +167,7 @@ export default function AuthorScreen() {
       item.book
         .volumeInfo;
 
-    const coverUrl =
-      getCoverUrl(
-        item
-      );
+    const coverUrl = getNovoriSearchBookCover(item.book);
 
     return (
       <Pressable
@@ -368,6 +185,7 @@ export default function AuthorScreen() {
         {(item.book.id || coverUrl) ? (
           <BookCoverImage
             googleBookId={item.book.id}
+            isbn={getNovoriSearchBookIsbn(item.book)}
             existingCoverUrl={coverUrl}
             style={
               styles.cover
@@ -418,65 +236,7 @@ export default function AuthorScreen() {
             </Text>
           ) : null}
 
-          <View
-            style={
-              styles.metricRow
-            }
-          >
-            {item.rating !==
-            null ? (
-              <>
-                <View
-                  style={
-                    styles.starRow
-                  }
-                >
-                  {[1,2,3,4,5].map(
-                    (
-                      star
-                    ) => (
-                      <Ionicons
-                        key={
-                          star
-                        }
-                        name={
-                          item.rating! >=
-                          star
-                            ? 'star'
-                            : item.rating! >=
-                              star -
-                                0.5
-                              ? 'star-half'
-                              : 'star-outline'
-                        }
-                        size={13}
-                        color={
-                          colors.gold
-                        }
-                      />
-                    )
-                  )}
-                </View>
-
-                <Text
-                  style={
-                    styles.metricText
-                  }
-                >
-                  {item.rating.toFixed(
-                    2
-                  )}
-                </Text>
-              </>
-            ) : null}
-
-            {item.ratingsCount !== null ? (
-              <Text style={styles.metricText}>{formatCount(item.ratingsCount)} ratings</Text>
-            ) : null}
-            {item.reviewsCount !== null ? (
-              <Text style={styles.metricText}>{formatCount(item.reviewsCount)} reviews</Text>
-            ) : null}
-          </View>
+          <BookSearchRatings book={item.book}/>
 
           <Text
             style={
@@ -596,6 +356,9 @@ export default function AuthorScreen() {
           >
             {error}
           </Text>
+          <Pressable accessibilityRole="button" onPress={submit} style={styles.sortButton}>
+            <Text style={styles.viewBook}>Try again</Text>
+          </Pressable>
         </View>
       ) : (
         <FlatList {...browsingScroll}
@@ -686,6 +449,7 @@ export default function AuthorScreen() {
               </View>
             ) : null
           }
+          ListFooterComponent={<BookSearchPageFooter {...pagination}/>}
           ListEmptyComponent={
             <View
               style={
@@ -705,7 +469,7 @@ export default function AuthorScreen() {
                   styles.stateText
                 }
               >
-                Novori didn’t find another distinct title for this author.
+                {pagination.hasMore ? 'Load more books to continue browsing.' : 'Novori didn’t find another distinct title for this author.'}
               </Text>
             </View>
           }
@@ -914,33 +678,6 @@ function createStyles(
         'Inter_400Regular',
       fontSize: 11,
       marginTop: 4,
-    },
-
-    metricRow: {
-      flexDirection:
-        'row',
-      alignItems:
-        'center',
-      flexWrap:
-        'wrap',
-      gap: 6,
-      marginTop: 9,
-    },
-
-    starRow: {
-      flexDirection:
-        'row',
-      alignItems:
-        'center',
-      gap: 1,
-    },
-
-    metricText: {
-      color:
-        colors.secondaryText,
-      fontFamily:
-        'Inter_500Medium',
-      fontSize: 10.5,
     },
 
     viewBook: {

@@ -21,6 +21,8 @@ jest.mock('../src/lib/supabase',()=>({supabase:{
  },
 }}));
 import {getUserBooks,saveUserBook,updateUserBookOwned} from '../src/lib/user-books';
+import {createBookWorkDetails} from '../src/lib/book-work-details';
+import type {GoogleBookSearchItem} from '../src/lib/book-search';
 beforeEach(()=>{mockResolve.mockClear();});
 test('library reads hide empty unowned rows before any cover lookup, preserving owned/status/history entries',async()=>{
  const base={user_id:'reader',status:null,owned:false,rating:null,review_text:null,started_at:null,finished_at:null,dnf_at:null};
@@ -36,4 +38,30 @@ test('cart Owned -> book page unowned removes ownership-only membership without 
  await updateUserBookOwned('cart-book',false);
  expect(await getUserBooks()).toEqual([]);
  expect(mockRows).toHaveLength(1);expect(mockRows[0].owned).toBe(false);
+});
+
+test('matching a catalog work keeps all 79 saved books and the original reading record',async()=>{
+ const savedTitle = 'The Well of Ascension: Book Two of Mistborn';
+ const authors = ['Brandon Sanderson'];
+ const storedReading = {
+  google_book_id:'saved-printing',title:savedTitle,authors,isbn:'9781250318572',status:'reading',owned:true,
+  started_at:'2026-09-10',rating:4.5,review_text:'My review from a previous read',
+ };
+ mockRows = [...Array.from({length:78},(_, index) => ({
+  google_book_id:`saved-${index}`,status:'read',rating:4,finished_at:'2026-09-05',
+ })),storedReading];
+ const catalog: GoogleBookSearchItem = {
+  id:'reading-edition',volumeInfo:{title:'The Well of Ascension',authors,language:'en'},
+  novoriWork:{key:'hardcover:204',hardcoverBookId:204,canonicalTitle:'the well of ascension',primaryAuthor:'brandon sanderson',
+   googleBookIds:['reading-edition','saved-printing'],isbns:['9781250318572'],hardcoverRating:4.39},
+ };
+ const detail = createBookWorkDetails(async() => []);
+ detail.rememberVerified([catalog]);
+ const result = await detail.resolve({id:storedReading.google_book_id,volumeInfo:{title:savedTitle,authors,language:'en',
+  industryIdentifiers:[{type:'ISBN_13',identifier:storedReading.isbn}]}});
+ expect(result).toMatchObject({id:'saved-printing',volumeInfo:{title:'The Well of Ascension'},novoriWork:{hardcoverRating:4.39}});
+ const retained = await getUserBooks();
+ expect(retained).toHaveLength(79);
+ expect(retained.find(book => book.google_book_id === result.id)).toEqual(storedReading);
+ expect(retained.some(book => book.google_book_id === catalog.id)).toBe(false);
 });

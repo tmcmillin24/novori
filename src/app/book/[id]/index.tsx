@@ -112,6 +112,9 @@ type GoogleBook = {
     googleBookIds: string[];
     isbns: string[];
     canonicalCoverUrl?: string | null;
+    hardcoverBookId?: number;
+    hardcoverRating?: number | null;
+    hardcoverRatingsCount?: number | null;
   };
   volumeInfo: {
     title?: string;
@@ -1302,8 +1305,9 @@ function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId,
       number | null
     >(null);
 
-  const hardcoverRating = resolvedRating ?? opening?.rating ?? null;
-  const hardcoverRatingsCount = resolvedRatingsCount ?? opening?.ratingsCount ?? null;
+  const verifiedSearchWork = book?.novoriWork?.hardcoverBookId ? book.novoriWork : undefined;
+  const hardcoverRating = verifiedSearchWork?.hardcoverRating ?? resolvedRating ?? opening?.rating ?? null;
+  const hardcoverRatingsCount = verifiedSearchWork?.hardcoverRatingsCount ?? resolvedRatingsCount ?? opening?.ratingsCount ?? null;
   const [hardcoverRatingLoading, setHardcoverRatingLoading] = useState(true);
 
   const [
@@ -1658,6 +1662,14 @@ function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId,
           );
 
           try {
+            const work = initialDetails.novoriWork;
+            if (work?.hardcoverBookId && typeof work.hardcoverRating === 'number') {
+              if (active) {
+                setHardcoverRating(work.hardcoverRating);
+                setHardcoverRatingsCount(work.hardcoverRatingsCount ?? null);
+              }
+              return;
+            }
             const cachedRating=await publicBookCache.read<ResolvedHardcoverRating|null>(
               bookExtraKey('rating',resolvedBook.id,getBookISBN(resolvedBook)),async()=>{
                 const ratingBook=await enrichedBook;

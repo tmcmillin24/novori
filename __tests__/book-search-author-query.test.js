@@ -1,7 +1,7 @@
 const fs=require('fs'),path=require('path'),vm=require('vm'),ts=require('typescript');
 const book=(id,author,title='The Perfect Son')=>({id,volumeInfo:{title,authors:[author],language:'en',imageLinks:{thumbnail:'https://covers.test/'+id}},saleInfo:{country:'US'}});
-function load(items,responses={},popularity={}){
- const exports={};const calls=[];exports.searchCalls=calls;exports.popularityCalls=[];
+function load(items,responses={},popularity={},catalogEditions={}){
+ const exports={};const calls=[];exports.searchCalls=calls;exports.popularityCalls=[];exports.coverCalls=[];
  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../src/lib/book-search.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{
  exports,console,URL,Date,Math,Map,Set,Promise,require:name=>{
  if(name.includes('book-work-details'))return require('../src/lib/book-work-details');
@@ -9,10 +9,11 @@ function load(items,responses={},popularity={}){
  if(name==='./edition-pages')return require('../src/lib/edition-pages');
  if(name.includes('book-publication'))return require('../src/lib/book-publication');
  if(name.includes('book-genres'))return require('../supabase/functions/_shared/book-genres');
+ if(name.includes('book-language'))return require('../supabase/functions/_shared/book-language');
  if(name.includes('book-edition-metadata'))return require('../supabase/functions/_shared/book-edition-metadata');
  if(name.includes('canonical-book-covers'))return{getCanonicalBookCoverRevision:()=>0,getCanonicalBookCover:()=>null,publishCatalogCovers:()=>{},resolveCanonicalBookCover:async()=>null};
- if(name==='./supabase')return{supabase:{functions:{invoke:async(name,{body})=>{if(name==='hardcover-search-popularity'){exports.popularityCalls.push(body);if(popularity instanceof Error)throw popularity;return{data:{popularity:typeof popularity==='function'?await popularity():popularity}};}return{data:{ok:true,data:{covers:{}}}};}}}};
- if(name==='./google-books')return{fetchGoogleBooksJson:async url=>{const query=new URL(url).searchParams.get('q');calls.push(query);if(responses[query] instanceof Error)throw responses[query];return{ok:true,status:200,data:{items:JSON.parse(JSON.stringify(responses[query]??items))}}}};
+ if(name==='./supabase')return{supabase:{functions:{invoke:async(name,{body})=>{if(name==='hardcover-search-popularity'){exports.popularityCalls.push(body);if(popularity instanceof Error)throw popularity;return{data:{popularity:typeof popularity==='function'?await popularity(body):popularity,catalogEditions}};}exports.coverCalls.push(body.volumeIds);return{data:{ok:true,data:{covers:{}}}};}}}};
+ if(name==='./google-books')return{fetchGoogleBooksJson:async url=>{const params=new URL(url).searchParams;const query=params.get('q');calls.push(query);const response=responses[query+':'+params.get('startIndex')]??responses[query]??items;if(response instanceof Error)throw response;return{ok:true,status:200,data:JSON.parse(JSON.stringify(Array.isArray(response)?{items:response}:response))}}};
  if(name==='./book-covers')return{getBookCoverPlan:({imageLinks,existingCoverUrl})=>({primaryUrl:existingCoverUrl??imageLinks?.medium??imageLinks?.thumbnail??null})};
  throw Error(name);
  }});return exports;
@@ -386,4 +387,118 @@ test('author search verifies the published nested series label using the existin
  await api.searchNovoriBooks('The Well of Ascension');
  expect(api.popularityCalls[1].books[0].title).toBe(alias.volumeInfo.title);
  expect(api.popularityCalls[1].books[0]).not.toHaveProperty('seriesLabelAlias');
+});
+
+test('author name in Discover and pickers resolves to the verified series edition, with the same card as the author page', async () => {
+ const author = 'Brandon Sanderson';
+ const title = 'The Well of Ascension';
+ const alias = book('printing', author, title + ': Book Two of Mistborn (Mistborn (2))');
+ const canonical = book('series-edition', author, title);
+ alias.volumeInfo.industryIdentifiers = [{type:'ISBN_13', identifier:'9781250318572'}];
+ canonical.volumeInfo.industryIdentifiers = [{type:'ISBN_13', identifier:'9781250868299'}];
+ const ratings = {hardcoverBookId:204, usersCount:8300, rating:4.39, ratingsCount:3512, reviewsCount:73,
+   work:{title, isbns:['9781250868299','9781250318572']}};
+ const api = load([alias], {[title]:[canonical,alias]}, {printing:ratings,'series-edition':ratings}, {printing:canonical});
+
+ const [typed] = await api.searchNovoriBooks(author);
+ const [authorPage] = await api.searchAuthorBooks(author);
+ const fromPicker = await api.searchNovoriBooks(author.toUpperCase());
+ expect(typed).toEqual(authorPage.book);
+ expect(fromPicker).toEqual([typed]);
+ expect(typed).toMatchObject({id:'series-edition',volumeInfo:{title},novoriWork:{
+   hardcoverBookId:204, hardcoverRating:4.39, hardcoverRatingsCount:3512, hardcoverReviewsCount:73,
+ }});
+ expect(api.getNovoriSearchBookIsbn(typed)).toBe('9781250868299');
+ expect(api.coverCalls).toEqual([['series-edition'],['series-edition']]);
+ expect(api.popularityCalls).toHaveLength(2);
+ expect(api.popularityCalls[0]).toEqual(api.popularityCalls[1]);
+
+ const titleSearch = await api.searchNovoriBooks(title);
+ expect(titleSearch[0].id).toBe('series-edition');
+ expect(api.popularityCalls[2]).not.toHaveProperty('resolveWorks');
+});
+
+test('author search keeps its mode and reconciles late verified editions across more than fifty works', async () => {
+ const author = 'Jane Writer';
+ const alias = book('alias', author, 'The Narrow Gate Book Two of Westbridge');
+ const canonical = book('plain', author, 'The Narrow Gate');
+ const first = [alias, ...Array.from({length:39}, (_,i)=>book('work'+i, author, 'A Novel of Stars '+i))];
+ const second = [canonical, ...Array.from({length:18}, (_,i)=>book('work'+(i+39), author, 'A Novel of Rain '+i))];
+ const all = Object.fromEntries([...first,...second].map((row,index)=>[row.id,{
+  hardcoverBookId:/^(?:plain|alias)$/.test(row.id)?101:300+index,
+  rating:4.1,ratingsCount:80,reviewsCount:12,usersCount:200,
+ }]));
+ const api = load([], {
+   [author+':0']:{items:first,totalItems:59},
+   [author+':40']:{items:second,totalItems:59},
+ }, all);
+ const one = await api.searchNovoriBooks(author);
+ expect(api.hasMoreBookSearchResults(author,40)).toBe(true);
+ const two = await api.searchNovoriBooks(author,40);
+ const merged = api.mergeBookSearchPages(one,two,author);
+ expect(merged).toHaveLength(58);
+ expect(merged.find(row=>row.novoriWork.hardcoverBookId===101)).toMatchObject({id:'plain',volumeInfo:{title:'The Narrow Gate'}});
+ expect(merged.find(row=>row.id==='plain').novoriWork.googleBookIds).toEqual(['alias','plain']);
+ expect(api.hasMoreBookSearchResults(author,80)).toBe(false);
+ expect(api.popularityCalls.map(call=>call.books.length)).toEqual([40,19]);
+ expect(api.popularityCalls.every(call=>call.resolveWorks)).toBe(true);
+ await api.searchNovoriBooks(author,40);
+ expect(api.popularityCalls).toHaveLength(2);
+});
+
+test('a candidate with a different author, language, or ISBN cannot replace the chosen reading edition', async () => {
+ const author = 'Jane Writer';
+ const title = 'A Very Narrow Gate';
+ const alias = book('printing', author, title + ': Book Two of Westbridge');
+ alias.volumeInfo.industryIdentifiers = [{type:'ISBN_13',identifier:'9781250318572'}];
+ const proof = {hardcoverBookId:12,usersCount:50,rating:4.7,ratingsCount:4,reviewsCount:1,
+   work:{title,isbns:['9781250868299']}};
+ for (const patch of [{authors:['A Different Author']},{language:'es'},{industryIdentifiers:[{type:'ISBN_13',identifier:'9781250318572'}]},
+   {subtitle:'Graphic Novel'}]) {
+   const wrong = book('wrong',author,title);
+   wrong.volumeInfo = {...wrong.volumeInfo,industryIdentifiers:[{type:'ISBN_13',identifier:'9781250868299'}],...patch};
+   const api = load([alias], {}, {printing:proof}, {printing:wrong});
+   const [row] = await api.searchNovoriBooks(author);
+   expect(row.id).toBe('printing');
+   expect(api.getNovoriSearchBookIsbn(row)).toBe('9781250318572');
+   expect(row.volumeInfo.title).toBe(title);
+ }
+});
+
+test('both author entry points reject similarly named contributors and keep the same work ordering', async () => {
+ const author = 'Brandon Sanderson';
+ const ordinary = book('novel',author,'The Very Narrow Gate');
+ const collection = book('set',author,'The Very Narrow Gate Box Set');
+ const wrong = book('wrong','Brandon Other Sanderson','A Song of Shadows');
+ const rows = [collection,wrong,ordinary];
+ const api = load(rows, {}, {novel:{usersCount:5,rating:4},set:{usersCount:100,rating:5},wrong:{usersCount:1000,rating:5}});
+ expect((await api.searchNovoriBooks(author)).map(book=>book.id)).toEqual(['novel','set']);
+ expect((await api.searchAuthorBooks(author)).map(row=>row.book.id)).toEqual(['novel','set']);
+ expect(api.popularityCalls.flatMap(call=>call.books.map(book=>book.googleBookId))).not.toContain('wrong');
+});
+
+test('similarly named books by the same author keep their substantive subtitles until a work is verified', async () => {
+ const author = 'Jane Writer';
+ const city = book('central',author,'Great City');
+ const other = book('history',author,'Great City: A History of Light');
+ const api = load([city,other], {}, {
+  central:{hardcoverBookId:88,usersCount:20,rating:4}, history:{hardcoverBookId:89,usersCount:9,rating:3.7},
+ });
+ const rows = await api.searchNovoriBooks(author);
+ expect(rows.map(row=>row.volumeInfo.title)).toEqual(['Great City','Great City: A History of Light']);
+ expect(api.searchBookIncludesEdition(rows[0],'history')).toBe(false);
+});
+
+test('verified work aliases in a stack keep the existing draft edition selected without rewriting its ID', async () => {
+ const author = 'Jane Writer';
+ const alias = book('printing',author,'The Storm Gate Book Two of Westbridge');
+ const plain = book('original',author,'The Storm Gate');
+ const counts = {hardcoverBookId:540,rating:4.2,usersCount:10};
+ const api = load([alias,plain],{}, {printing:counts,original:counts});
+ const [work] = await api.searchNovoriBooks(author);
+ expect(work.id).toBe('original');
+ expect(api.searchBookIncludesEdition(work,'printing')).toBe(true);
+ expect(api.searchBookIncludesEdition(work,'unrelated')).toBe(false);
+ const direct = await api.searchNovoriBooks('The Storm Gate');
+ expect(api.searchBookIncludesEdition(direct.find(row=>row.id==='original'),'printing')).toBe(false);
 });

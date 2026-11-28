@@ -1,6 +1,6 @@
 import {formatBookDescription} from './book-description';
 import {publicBookCache} from './public-book-cache';
-import { audioEditionPenalty, catalogWorkTitleKey, cleanCatalogBookTitle, displayBookTitle, normalizeCatalogAuthor, isCatalogCollection, isCatalogSupplement } from '../../supabase/functions/_shared/book-edition-metadata';
+import { audioEditionPenalty, catalogWorkTitleKey, cleanCatalogBookTitle, displayBookTitle, normalizeCatalogAuthor, isCatalogAdaptation, isCatalogCollection, isCatalogSupplement, stripCatalogSeriesPosition } from '../../supabase/functions/_shared/book-edition-metadata';
 import { isEnglishBookLanguage } from '../../supabase/functions/_shared/book-language';
 import { unknownSeriesLanguage } from '../../supabase/functions/_shared/series-reading-edition';
 import type { GoogleBookSearchItem } from './book-search';
@@ -36,22 +36,53 @@ export function fillMissingBookSynopsis<T extends GoogleBookSearchItem>(edition:
   return source ? {...edition, volumeInfo:{...edition.volumeInfo, description:source.volumeInfo.description}} : edition;
 }
 
-/** Display work metadata without changing the saved edition's ID, ISBN or cover. */
+function verifiedSearchSibling(edition: GoogleBookSearchItem, representative: GoogleBookSearchItem) {
+  const work = representative.novoriWork;
+  return Boolean(work?.hardcoverBookId && work.googleBookIds.includes(edition.id) &&
+    eligible(edition) && !audioEditionPenalty(edition) && !isCatalogAdaptation(edition) &&
+    !isCatalogAdaptation(representative) && authors(edition).some(author => authors(representative).includes(author)) &&
+    normalize(stripCatalogSeriesPosition(edition.volumeInfo.title ?? '')) === normalize(representative.volumeInfo.title ?? ''));
+}
+
+/** Display work metadata while retaining the selected edition's details. */
 export function applyBookWorkDetails<T extends GoogleBookSearchItem>(edition: T, representative: GoogleBookSearchItem): T {
   const display = fillMissingBookSynopsis(edition, [representative]);
-  if (!sameBookWork(edition, representative)) return display;
-  return { ...display, novoriDetails: { bookId: representative.id, isbns: (representative.volumeInfo.industryIdentifiers ?? []).map(identifier => identifier.identifier) }, novoriPublication: representative.novoriPublication ?? edition.novoriPublication,
-    volumeInfo: { ...display.volumeInfo,
+  const verified = verifiedSearchSibling(edition, representative);
+  if (!verified && !sameBookWork(edition, representative)) return display;
+  const isbns = verified ? representative.novoriWork!.isbns
+    : (representative.volumeInfo.industryIdentifiers ?? []).map(identifier => identifier.identifier);
+  const verifiedWork = verified ? representative.novoriWork : undefined;
+  return {
+    ...display,
+    ...(verifiedWork ? { novoriWork: { ...verifiedWork, canonicalCoverUrl: edition.novoriWork?.canonicalCoverUrl } } : {}),
+    novoriDetails: { bookId: representative.id, isbns },
+    novoriPublication: representative.novoriPublication ?? edition.novoriPublication,
+    volumeInfo: {
+      ...display.volumeInfo,
       title: displayBookTitle(representative.volumeInfo.title ?? edition.volumeInfo.title ?? ''),
       publishedDate: edition.volumeInfo.publishedDate,
       imageLinks: edition.volumeInfo.imageLinks,
       industryIdentifiers: edition.volumeInfo.industryIdentifiers,
-    } };
+    },
+  };
 }
 
 export function createBookWorkDetails(search: (query: string) => Promise<GoogleBookSearchItem[]>, ttlMs = 5 * 60_000) {
   const cache = new Map<string, { book: GoogleBookSearchItem; expiresAt: number }>();
   const pending = new Map<string, Promise<GoogleBookSearchItem | null>>();
+  const verifiedByEdition = new Map<string, { book: GoogleBookSearchItem; expiresAt: number }>();
+  function rememberVerified(books: GoogleBookSearchItem[]) {
+    for (const book of books) {
+      const work = book.novoriWork;
+      if (!work?.hardcoverBookId || !eligible(book) || isCatalogAdaptation(book)) continue;
+      const fact = { book: JSON.parse(JSON.stringify(book)) as GoogleBookSearchItem, expiresAt: Date.now() + ttlMs };
+      for (const id of work.googleBookIds) {
+        verifiedByEdition.delete(id);
+        verifiedByEdition.set(id, fact);
+      }
+    }
+    while (verifiedByEdition.size > 150) verifiedByEdition.delete(verifiedByEdition.keys().next().value!);
+  }
   const key = (book: GoogleBookSearchItem) => `${titleKey(book)}::${authors(book).sort().join('|')}`;
   function remember(query: string, books: GoogleBookSearchItem[]) {
     const queryTitle = normalize(cleanCatalogBookTitle(query)).replace(/^(?:a|an|the) /, '');
@@ -65,6 +96,10 @@ export function createBookWorkDetails(search: (query: string) => Promise<GoogleB
     }
   }
   function peek<T extends GoogleBookSearchItem>(edition: T): T | null {
+    const verified = verifiedByEdition.get(edition.id);
+    if (verified && verified.expiresAt > Date.now() && verifiedSearchSibling(edition, verified.book)) {
+      return applyBookWorkDetails(edition, verified.book);
+    }
     const known = cache.get(key(edition));
     return known && known.expiresAt > Date.now() ? applyBookWorkDetails(edition, known.book) : null;
   }
@@ -72,9 +107,9 @@ export function createBookWorkDetails(search: (query: string) => Promise<GoogleB
     if ((!eligible(edition) && !(unknownSeriesLanguage(edition.volumeInfo.language) &&
         !formatBookDescription(edition.volumeInfo.description) && !isCatalogCollection(edition) && !isCatalogSupplement(edition))) ||
         !titleKey(edition) || !authors(edition).length) return edition;
+    const known = peek(edition);
+    if (known) return known;
     const workKey = key(edition);
-    const known = cache.get(workKey);
-    if (known && known.expiresAt > Date.now()) return applyBookWorkDetails(edition, known.book);
     let request = pending.get(workKey);
     if (!request) {
       request = search(cleanCatalogBookTitle(edition.volumeInfo.title ?? '')).then(results => {
@@ -95,7 +130,7 @@ export function createBookWorkDetails(search: (query: string) => Promise<GoogleB
       if (pending.get(workKey) === request) pending.delete(workKey);
     }
   }
-  return { remember, resolve, peek };
+  return { remember, rememberVerified, resolve, peek };
 }
 
 // Lazy import avoids a runtime initialization cycle: search uses the raw shared

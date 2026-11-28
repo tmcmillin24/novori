@@ -52,10 +52,12 @@ import { initialWindowMetrics, SafeAreaProvider, SafeAreaView } from 'react-nati
 
 import { NovoriColors } from '../../constants/novori-theme';
 import BookCoverImage from '../../components/BookCoverImage';
+import BookSearchRatings from '../../components/BookSearchRatings';
 import {
   getNovoriSearchBookCover,
   searchNovoriBooks,
-  prioritizeBookSearchProducts,
+  BOOK_SEARCH_PAGE_SIZE,
+  mergeBookSearchPages,
   searchNovoriBookByIsbn,
 } from '../../lib/book-search';
 import { useNovoriTheme } from '../../context/theme-context';
@@ -1684,59 +1686,7 @@ const DiscoverBookCard = memo(
               'Unknown author'}
           </Text>
 
-          {(typeof item.novoriWork?.hardcoverRating === 'number' || typeof item.novoriWork?.hardcoverRatingsCount === 'number') ? (
-            <View style={styles.searchRatingRow}>
-            {typeof item.novoriWork
-              ?.hardcoverRating ===
-            'number' ? (
-              <View
-                style={
-                  styles.searchRatingStars
-                }
-              >
-                {[1,2,3,4,5].map(
-                  (
-                    star
-                  ) => {
-                    const rating =
-                      item.novoriWork
-                        ?.hardcoverRating ??
-                      0;
-
-                    return (
-                      <Ionicons
-                        key={
-                          star
-                        }
-                        name={
-                          rating >=
-                          star
-                            ? 'star'
-                            : rating >=
-                              star -
-                                0.5
-                              ? 'star-half'
-                              : 'star-outline'
-                        }
-                        size={14}
-                        color={
-                          goldColor
-                        }
-                      />
-                    );
-                  }
-                )}
-            </View>
-          ) : null}
-
-          {typeof item.novoriWork?.hardcoverRatingsCount === 'number' ? (
-            <Text style={styles.searchRatingCount} numberOfLines={1}>
-              {item.novoriWork.hardcoverRatingsCount.toLocaleString()} {item.novoriWork.hardcoverRatingsCount === 1 ? 'rating' : 'ratings'}
-            </Text>
-          ) : null}
-
-            </View>
-          ) : null}
+          <BookSearchRatings book={item}/>
 
           {publication.date ? (
             <Text
@@ -2171,7 +2121,7 @@ export default function DiscoverScreen() {
   const [books, setBooks] = useState<GoogleBookItem[]>([]);
   const [visibleBookCount, setVisibleBookCount] = useState(10);
   const [loadingMoreBooks, setLoadingMoreBooks] = useState(false);
-  const nextBookPage = useRef(40);
+  const nextBookPage = useRef(BOOK_SEARCH_PAGE_SIZE);
   const loadingBookPage = useRef(false);
   const activeBookSearch = useRef('');
   const initialBookSearchPending = useRef<number | null>(null);
@@ -2953,7 +2903,7 @@ export default function DiscoverScreen() {
       setError('');
       initialBookSearchPending.current = requestId;
       activeBookSearch.current = searchTerm;
-      nextBookPage.current = 40;
+      nextBookPage.current = BOOK_SEARCH_PAGE_SIZE;
       setVisibleBookCount(10);
 
       const rankedResults =
@@ -3019,15 +2969,8 @@ export default function DiscoverScreen() {
     try {
       const more = await searchNovoriBooks(term, nextBookPage.current);
       if (requestId !== latestRequestRef.current) return;
-      nextBookPage.current += 40;
-      setBooks(previous => {
-        const keys = new Set(previous.map(book => book.novoriWork?.key ?? book.id));
-        return prioritizeBookSearchProducts([...previous, ...more.filter(book => {
-          const key = book.novoriWork?.key ?? book.id;
-          if (keys.has(key)) return false;
-          keys.add(key); return true;
-        })], term);
-      });
+      nextBookPage.current += BOOK_SEARCH_PAGE_SIZE;
+      setBooks(previous => mergeBookSearchPages(previous, more, term));
       setVisibleBookCount(count => count + 10);
     } catch { /* Keep visible results; another scroll can retry the cached route. */ }
     finally { loadingBookPage.current = false; setLoadingMoreBooks(false); }
@@ -3151,7 +3094,7 @@ export default function DiscoverScreen() {
       1;
     initialBookSearchPending.current = null;
     activeBookSearch.current = '';
-    nextBookPage.current = 40;
+    nextBookPage.current = BOOK_SEARCH_PAGE_SIZE;
     setVisibleBookCount(10);
     setQuery('');
     setBooks([]);
@@ -6185,28 +6128,6 @@ function createStyles(
       marginBottom: 4,
     },
 
-    searchRatingRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      marginBottom: 4,
-    },
-
-    searchRatingCount: {
-      color: colors.mutedText,
-      fontSize: 12,
-      fontFamily: 'Inter_400Regular',
-      flexShrink: 1,
-    },
-
-    searchRatingStars: {
-      flexDirection:
-        'row',
-      alignItems:
-        'center',
-      gap: 2,
-      flexShrink: 0,
-    },
 
     meta: {
       color:

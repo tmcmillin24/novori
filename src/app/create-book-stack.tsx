@@ -1,4 +1,5 @@
-import { useAttachmentBookSearch } from '../hooks/use-attachment-book-search';
+import { useBookSearchResults } from '../hooks/use-book-search-results';
+import BookSearchPageFooter from '../components/BookSearchPageFooter';
 import { PostAttachmentControls } from '../components/PostAttachmentControls';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -51,6 +52,7 @@ import usePostComposerProfile from '../hooks/use-post-composer-profile';
 import usePostDestinationClubs from '../hooks/use-post-destination-clubs';
 import {
 getNovoriSearchBookCover,
+searchBookIncludesEdition,
 GoogleBookSearchItem,
 
 } from '../lib/book-search';
@@ -168,8 +170,8 @@ export default function CreateBookStackScreen() {
   ] =
     useState('');
 
-  const {results,busy:searching,error:searchError,submit:searchImmediately}
-    = useAttachmentBookSearch(searchOpen,query);
+  const {results,busy:searching,error:searchError,submit:searchImmediately,pagination:bookSearchPagination}
+    = useBookSearchResults(searchOpen,query);
 
   const [
     resolvingBookIds,
@@ -387,50 +389,19 @@ export default function CreateBookStackScreen() {
     );
   }
 
-  function isAdded(
-    googleBookId: string
-  ) {
-    return items.some(
-      (item) =>
-        item.googleBookId ===
-        googleBookId
-    );
+  function selectedStackBook(book: GoogleBookSearchItem, selection = items) {
+    return selection.find(item => item.googleBookId === book.id) ??
+      selection.find(item => searchBookIncludesEdition(book, item.googleBookId));
   }
 
-  async function toggleBookSelection(
-    book:
-      GoogleBookSearchItem
-  ) {
-    const alreadySelected =
-      isAdded(
-        book.id
-      );
-
-    if (
-      alreadySelected
-    ) {
-      setItems(
-        (
-          current
-        ) =>
-          current.filter(
-            (
-              item
-            ) =>
-              item.googleBookId !==
-              book.id
-          )
-      );
+  async function toggleBookSelection(book: GoogleBookSearchItem) {
+    const selected = selectedStackBook(book);
+    if (selected) {
+      setItems(current => current.filter(item => item.googleBookId !== selected.googleBookId));
       return;
     }
 
-    if (
-      resolvingBookIds.includes(
-        book.id
-      )
-    ) {
-      return;
-    }
+    if (resolvingBookIds.some(id => searchBookIncludesEdition(book, id))) return;
 
     if (
       items.length >=
@@ -498,13 +469,7 @@ export default function CreateBookStackScreen() {
         current
       ) => {
         if (
-          current.some(
-            (
-              item
-            ) =>
-              item.googleBookId ===
-              book.id
-          ) ||
+          selectedStackBook(book, current) ||
           current.length >=
             MAX_STACK_BOOKS
         ) {
@@ -1160,10 +1125,7 @@ export default function CreateBookStackScreen() {
               (
                 book
               ) => {
-                const added =
-                  isAdded(
-                    book.id
-                  );
+                const added = Boolean(selectedStackBook(book));
 
                 const info =
                   book.volumeInfo;
@@ -1200,10 +1162,7 @@ export default function CreateBookStackScreen() {
                     book
                   );
 
-                const resolving =
-                  resolvingBookIds.includes(
-                    book.id
-                  );
+                const resolving = resolvingBookIds.some(id => searchBookIncludesEdition(book, id));
 
                 return (
                   <Pressable
@@ -1333,6 +1292,7 @@ export default function CreateBookStackScreen() {
                 );
               }
             )}
+            <BookSearchPageFooter {...bookSearchPagination}/>
           </ScrollView>
 
         </SafeAreaView>

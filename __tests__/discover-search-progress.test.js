@@ -1,7 +1,7 @@
 const fs=require('fs'),path=require('path'),vm=require('vm'),ts=require('typescript');
 const source=fs.readFileSync(path.join(__dirname,'../src/app/(tabs)/discover.tsx'),'utf8');
 function context(){
- const h={latestRequestRef:{current:1},initialBookSearchPending:{current:null},activeBookSearch:{current:''},nextBookPage:{current:40},books:[],loading:false,error:'',visible:10,console,exports:{}};
+ const h={BOOK_SEARCH_PAGE_SIZE:40,latestRequestRef:{current:1},initialBookSearchPending:{current:null},activeBookSearch:{current:''},nextBookPage:{current:40},books:[],loading:false,error:'',visible:10,console,exports:{}};
  h.setBooks=rows=>{h.books=rows;};h.setLoading=value=>{h.loading=value;};h.setError=value=>{h.error=value;};h.setVisibleBookCount=value=>{h.visible=value;};return h;
 }
 test('Discover shows previews without waiting and ignores enrichment after leaving',async()=>{
