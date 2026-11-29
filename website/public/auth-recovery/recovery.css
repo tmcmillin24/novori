@@ -1,0 +1,10 @@
+
+.recovery-logo {
+    display: block;
+    width: 96px;
+    height: 96px;
+    object-fit: cover;
+    border-radius: 23px;
+    margin: 0 auto 28px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+}
