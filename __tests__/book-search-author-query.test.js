@@ -39,6 +39,22 @@ test('the shared app search shows the recovered physical edition for an exact ti
   expect(api.searchCalls).toEqual(['curse the heart Emily Blackwood']);
 });
 
+test.each([
+  ['Curse the Heart', 'Emily Blackwood', '9798195073749', 'isbndb'],
+  ['Winter Charts', 'Lena Grant', '9780134093413', 'hardcover'],
+])('an exact title and author keeps %s when the provider omits language and country', async (title, author, isbn, provider) => {
+  const id = `nv_${isbn}`;
+  const edition = {
+    id,
+    source: { provider, isbn13: isbn },
+    volumeInfo: { title, authors: [author], language: null, industryIdentifiers: [{ type: 'ISBN_13', identifier: isbn }] },
+  };
+  const query = `${title} ${author}`;
+  expect((await load([edition]).searchNovoriBooks(query)).map(result => result.id)).toEqual([id]);
+  const foreign = { ...edition, volumeInfo: { ...edition.volumeInfo, language: 'es' } };
+  expect(await load([foreign]).searchNovoriBooks(query)).toEqual([]);
+});
+
 test('a partial author missing from broad results gets one scoped title/author search',async()=>{
  const scoped='intitle:"the perfect son" inauthor:"freida"';
  const api=load([book('wrong1','Other Author'),book('wrong2','Another Author')],{[scoped]:[book('freida','Freida McFadden')]});
