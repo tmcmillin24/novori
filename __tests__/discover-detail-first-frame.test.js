@@ -91,6 +91,8 @@ test('slow first open and immediate cached reopen use the real page from the fir
   const firstCover = art(), firstTitle = title(), firstScroll = view.root.findByType(ScrollView);
   const owned = button('Mark as Owned');
   expect(firstTitle).toBeDefined();
+  expect(firstScroll.props.contentInsetAdjustmentBehavior).toBe('never');
+  expect(firstScroll.props.automaticallyAdjustContentInsets).toBe(false);
   expect(firstCover.props.source.uri).toBe(cover);
   expect(JSON.stringify(view.toJSON())).toContain('3,738 ratings');
   expect(owned.props.disabled).toBe(true);
