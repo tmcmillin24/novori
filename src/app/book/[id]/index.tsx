@@ -1211,8 +1211,14 @@ export default function BookDetailsRoute() {
   if (typeof params.id === 'string' && /^hc_series_[1-9]\d*$/.test(params.id) && params.seriesPreviewName && params.clickedTitle) {
     return <SeriesBookOpeningRoute key={params.id} params={params} />;
   }
+  const seriesLookupId = Number(params.seriesLookupId);
+  const seriesMemberId = Number(params.verifiedSeriesMemberId);
+  const hasVerifiedSeries = params.source === 'discover' && Number.isSafeInteger(seriesLookupId) &&
+    seriesLookupId > 0 && Number.isSafeInteger(seriesMemberId) && seriesMemberId > 0;
   // A reused route must never render the previous book's cover or enabled actions.
-  return <BookDetailsScreen key={JSON.stringify([params.source, params.id])} params={params} />;
+  return <BookDetailsScreen key={JSON.stringify([params.source, params.id])} params={params}
+    seriesLookupId={hasVerifiedSeries ? seriesLookupId : undefined}
+    seriesMemberId={hasVerifiedSeries ? seriesMemberId : undefined} />;
 }
 
 function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId, seriesLookupId }: {
