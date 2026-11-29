@@ -2582,6 +2582,17 @@ function getSearchEditionVariantPenalty(
     : 0;
 }
 
+// ISBNdb and Hardcover can omit language and storefront information. Keep
+// an exact reading-edition hit without changing alternate-cover eligibility.
+function isExactProviderMatchWithUnknownLanguage(book: GoogleBookSearchItem, query: string) {
+  const language = book.volumeInfo.language?.trim();
+  const { provider, isbn13 } = book.source ?? {};
+  if (language && !/^(?:und|unknown|undetermined)$/i.test(language)) return false;
+  if ((provider !== 'isbndb' && provider !== 'hardcover') || !isbn13 || !/^97[89]\d{10}$/.test(isbn13)) return false;
+  const checksum = [...isbn13].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 ? 3 : 1), 0);
+  return checksum % 10 === 0 && canResolveCatalogWork(book) && getTitleSearchRelevance(book, query) === 400;
+}
+
 function collapseDuplicateEditions(
   books:
     GoogleBookSearchItem[],
@@ -2600,17 +2611,8 @@ function collapseDuplicateEditions(
       searchTerm
     );
 
-  const preferredLocaleResults =
-    books.filter(
-      isEligibleAlternateEdition
-    );
-
-  // Never fall back to explicitly foreign-language editions for
-  // duplicate/work selection. If Google cannot identify an English or
-  // US-with-unknown-language edition, leave those editions out instead
-  // of borrowing foreign artwork.
-  const candidates =
-    preferredLocaleResults;
+  const candidates = books.filter(book => isEligibleAlternateEdition(book) ||
+    isExactProviderMatchWithUnknownLanguage(book, normalizedQuery));
 
   const exactIdentityKeys =
     new Set(
