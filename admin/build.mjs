@@ -30,7 +30,7 @@ await build({
   target: ["safari17", "chrome120"],
 });
 await Promise.all(
-  ["index.html", "styles.css", "robots.txt", "favicon.ico", "admin-favicon-32.png", "apple-touch-icon.png"].map((name) =>
+  ["index.html", "styles.css", "robots.txt", "favicon.ico", "novori-gold-tab.png", "apple-touch-icon.png"].map((name) =>
     copyFile(`public/${name}`, `dist/${name}`),
   ),
 );

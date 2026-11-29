@@ -830,8 +830,8 @@ const writable = () =>
   identity.role === "owner" || identity.role === "moderator";
 const screens = {
   overview(main, d) {
-    const work = add(el('section', undefined, 'overview-panel overview-review'), el('h2', 'Review queues'));
-    const queues = el('div', undefined, 'overview-list');
+    const review = add(el('section', undefined, 'overview-review'), el('h2', 'Review queues'));
+    const queues = el('div', undefined, 'overview-queue-list');
     for (const [key, title, count] of [
       ['book_reports', 'Book artwork', d.pending_artwork],
       ['reports', 'Content reports', d.pending_reports],
@@ -840,29 +840,26 @@ const screens = {
       const item = button('', () => navigate(key), 'overview-queue');
       const arrow = el('span', '→', 'queue-arrow');
       arrow.setAttribute('aria-hidden', 'true');
-      add(item, el('strong', title), count == null ? null : el('span', `${count} pending`, count > 0 ? 'pending-total' : 'overview-count'), arrow);
-      queues.append(item);
+      const countLabel = count == null ? null : el('span', `${count} pending`, count > 0 ? 'pending-total' : 'overview-count');
+      queues.append(add(item, el('strong', title), countLabel, arrow));
     }
-    work.append(queues);
+    review.append(queues);
 
-    const summaries = [
-      ['Community', [['Readers', d.readers], ['Clubs', d.clubs], ['Posts', d.posts]]],
-      ['Background processing', [
-        ['Account jobs', d.auth_jobs], ['Report emails', d.pending_alerts], ['Screening emails', d.pending_screening_alerts],
-      ]],
-    ];
-    const overview = add(el('div', undefined, 'overview-panels'), work);
-    for (const [title, entries] of summaries) {
-      const metrics = el('dl', undefined, 'overview-list');
-      for (const [label, total] of entries)
-        metrics.append(add(el('div', undefined, 'overview-metric'), el('dt', label), el('dd', total ?? '—')));
-      overview.append(add(el('section', undefined, 'overview-panel'), el('h2', title), metrics));
-    }
+    const totals = el('dl', undefined, 'overview-totals');
+    for (const [label, value] of [['Readers', d.readers], ['Clubs', d.clubs], ['Posts', d.posts]])
+      totals.append(add(el('div'), el('dt', label), el('dd', value == null ? '—' : Number(value).toLocaleString())));
+    const community = add(el('section', undefined, 'overview-community'), el('h2', 'Community'), totals);
+
+    const jobs = el('dl', undefined, 'overview-jobs');
+    for (const [label, value] of [['Account jobs', d.auth_jobs], ['Report emails', d.pending_alerts], ['Screening emails', d.pending_screening_alerts]])
+      jobs.append(add(el('div'), el('dt', label), el('dd', value ?? '—')));
     const heartbeat = d.worker?.last_heartbeat;
-    overview.lastElementChild.append(el('p', heartbeat
-      ? `Last successful run · ${date(heartbeat)}`
-      : 'No successful run recorded.', 'overview-heartbeat'));
-    main.append(overview);
+    const background = add(el('section', undefined, 'overview-background'),
+      el('h2', 'Background processing'), jobs, el('p', heartbeat
+        ? `Last successful run · ${date(heartbeat)}`
+        : 'No successful run recorded.', 'overview-heartbeat'));
+    main.append(add(el('div', undefined, 'overview-workspace'), review,
+      add(el('div', undefined, 'overview-sidebar'), community, background)));
   },
   book_reports(main, d) {
     const toolbar = el('div', undefined, 'artwork-queue-toolbar');
