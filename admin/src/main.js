@@ -830,7 +830,7 @@ const writable = () =>
   identity.role === "owner" || identity.role === "moderator";
 const screens = {
   overview(main, d) {
-    const work = add(el('section', undefined, 'panel overview-panel overview-review'), el('h2', 'Review queues'));
+    const work = add(el('section', undefined, 'overview-panel overview-review'), el('h2', 'Review queues'));
     const queues = el('div', undefined, 'overview-list');
     for (const [key, title, count] of [
       ['book_reports', 'Book artwork', d.pending_artwork],
@@ -856,7 +856,7 @@ const screens = {
       const metrics = el('dl', undefined, 'overview-list');
       for (const [label, total] of entries)
         metrics.append(add(el('div', undefined, 'overview-metric'), el('dt', label), el('dd', total ?? '—')));
-      overview.append(add(el('section', undefined, 'panel overview-panel'), el('h2', title), metrics));
+      overview.append(add(el('section', undefined, 'overview-panel'), el('h2', title), metrics));
     }
     const heartbeat = d.worker?.last_heartbeat;
     overview.lastElementChild.append(el('p', heartbeat

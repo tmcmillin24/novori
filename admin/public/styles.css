@@ -6,9 +6,6 @@
   --muted: #595850;
   --accent: #745024;
   --gold: var(--accent);
-  --gold-edge: #ba914b;
-  --gold-wash: #f7efe0;
-  --gold-line: #e0cba5;
   --rail: #25241f;
   --rail-text: #f5f2e9;
   --rail-muted: #c1beb0;
@@ -327,29 +324,6 @@ main.workspace {
 }
 .heading > div {
   min-width: 0;
-}
-.heading > div::before,
-.detail-heading::before {
-  display: block;
-  content: "";
-  width: 32px;
-  height: 3px;
-  margin-bottom: 12px;
-  background: var(--gold-edge);
-}
-.heading > .secondary {
-  border-color: var(--gold-line);
-  background: var(--gold-wash);
-  color: var(--accent);
-}
-.heading > .secondary:hover:not(:disabled) {
-  background: #f2e4ca;
-}
-.workspace :is(.card h2, .panel h2, .table-scroll th, .artwork-queue-head) {
-  color: #624923;
-}
-.workspace :is(.table-scroll th, .artwork-queue-head) {
-  background: var(--gold-wash);
 }
 .heading > button {
   flex-shrink: 0;
@@ -936,15 +910,17 @@ dialog > .panel {
 }
 .overview-panels {
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: minmax(0, 1.3fr) repeat(2, minmax(0, 1fr));
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
 }
 .overview-panel {
-  border-top: 3px solid var(--gold-edge);
-  margin: 0;
+  min-width: 0;
+  padding: 18px 22px;
 }
-.overview-review {
-  background: #fffcf5;
+.overview-panel + .overview-panel {
+  border-left: 1px solid var(--line);
 }
 .overview-panel h2 {
   margin: 0 0 16px;
@@ -976,7 +952,7 @@ dialog > .panel {
   font-size: 14px;
 }
 .overview-queue:hover:not(:disabled) {
-  background: var(--gold-wash);
+  background: var(--surface);
 }
 .overview-queue strong {
   grid-column: 1;
@@ -994,10 +970,8 @@ dialog > .panel {
   font-variant-numeric: tabular-nums;
 }
 .pending-total {
-  padding: 3px 7px;
-  border-radius: 4px;
-  background: #f3e5c9;
-  color: #65451e;
+  color: var(--accent);
+  font-weight: 650;
 }
 .overview-metric dd {
   margin: 0;
@@ -1017,6 +991,10 @@ dialog > .panel {
   }
   .overview-review {
     grid-column: 1 / -1;
+    border-bottom: 1px solid var(--line);
+  }
+  .overview-review + .overview-panel {
+    border-left: 0;
   }
 }
 .artwork-queue-toolbar, .artwork-detail-actions, .artwork-review-actions, .comparison-actions {
@@ -1304,7 +1282,16 @@ dialog > .panel {
 @media (max-width: 700px) {
   .overview-panels {
     grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
+  }
+  .overview-panel {
+    padding: 16px;
+  }
+  .overview-review {
+    border-bottom: 0;
+  }
+  .overview-panel + .overview-panel {
+    border-left: 0;
+    border-top: 1px solid var(--line);
   }
 }
 @media (max-width: 480px) {
