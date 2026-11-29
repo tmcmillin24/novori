@@ -379,3 +379,25 @@ test('only owners and moderators can see the profile for a single artwork report
     }
   }
 });
+
+test('artwork resolution records a reason automatically and dismissal preserves the submitted reason', async () => {
+  for (const [decision, expected] of [
+    ['resolved', 'Administrator marked artwork reports resolved.'],
+    ['dismissed', 'The reported cover is correct.'],
+  ]) {
+    const client = { rpc: async (fn, args) => {
+      assert.equal(fn, 'novori_admin_review_book_artwork');
+      assert.equal(args.p_reason, expected);
+      assert.equal(args.p_decision, decision);
+      return { data: { status: decision } };
+    } };
+    await dispatchAdmin(client, { user: { id }, member: { role: 'moderator' } }, {
+      action: 'review_book_artwork',
+      target_id: target,
+      expected_updated_at: 'revision',
+      request_id: id,
+      reason: decision === 'dismissed' ? expected : undefined,
+      payload: { decision },
+    });
+  }
+});

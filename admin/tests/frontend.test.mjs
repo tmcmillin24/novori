@@ -25,6 +25,8 @@ async function app({
   mfa = false,
   key = "sb_publishable_TEST",
   usage,
+  queueSelection = { url: "https://images.isbndb.com/old.jpg" },
+  appCovers = {},
 } = {}) {
   const dom = new JSDOM(html, {
       url: "https://admin.novori.link",
@@ -43,6 +45,12 @@ async function app({
     this.open = false;
   };
   w.createClient = () => ({
+    functions: {
+      invoke: async (action, { body }) => {
+        calls.push({ action, ...body });
+        return { data: { ok: true, data: { details: appCovers } } };
+      },
+    },
     auth: {
       getSession: async () => ({
         data: { session: { access_token: "test-token" } },
@@ -94,8 +102,8 @@ async function app({
         ],
         total: 1,
       };
-    else if (p.action === "book_reports") data = { rows: [{ work_id: id, title: 'House of Sky and Breath', authors: ['Sarah J. Maas'], book_id:'nv_9781408884430', report_count: 3, pending_count: 3, wrong_cover_count: 1, blurry_cover_count: 2, missing_cover_count:0, status:'pending', revision:'book-revision', updated_at:'2026-10-16T00:00:00Z', reported_cover_url:'https://images.isbndb.com/reported.jpg', selection:{url:'https://images.isbndb.com/old.jpg'} }], total:1 };
-    else if (['book_cover_options','find_book_covers'].includes(p.action)) data={work_id:id,revision:'cover-revision',selection:{url:'https://images.isbndb.com/old.jpg',locked:false},editions:[{metadata:{volumeInfo:{title:'House of Sky and Breath',authors:['Sarah J. Maas']}}}],options:[{url:'https://images.isbndb.com/new.jpg',title:'House of Sky and Breath',provider:'isbndb',isbn:'9781526625472'}],history:[],warnings:[],reports_total:2,reports:[{id,cover_url:'https://images.isbndb.com/reported.jpg',reason:'blurry_cover',updated_at:'2026-11-01T12:00:00Z',reporter:{id,username:'first_reader',display_name:'First Reader'}},{id:reportId,cover_url:null,reason:'missing_cover',reporter:{id:reportId,username:'second_reader'}}]};
+    else if (p.action === "book_reports") data = { rows: [{ work_id: id, title: 'House of Sky and Breath', authors: ['Sarah J. Maas'], book_id:'nv_9781408884430', report_count: 3, pending_count: 3, wrong_cover_count: 1, blurry_cover_count: 2, missing_cover_count:0, status:'pending', revision:'book-revision', updated_at:'2026-10-16T00:00:00Z', reported_cover_url:'https://images.isbndb.com/reported.jpg', selection:queueSelection }], total:1 };
+    else if (['book_cover_options','find_book_covers'].includes(p.action)) data={work_id:id,revision:'cover-revision',selection:{url:'https://images.isbndb.com/old.jpg',locked:false},editions:[{metadata:{volumeInfo:{title:'House of Sky and Breath',authors:['Sarah J. Maas'],description:'Catalog synopsis for desktop preview.',pageCount:768}}}],options:[{url:'https://images.isbndb.com/new.jpg',title:'House of Sky and Breath',provider:'isbndb',isbn:'9781526625472'}],history:[],warnings:[],reports_total:2,reports:[{id,cover_url:'https://images.isbndb.com/reported.jpg',reason:'blurry_cover',updated_at:'2026-11-01T12:00:00Z',reporter:{id,username:'first_reader',display_name:'First Reader'}},{id:reportId,cover_url:null,reason:'missing_cover',reporter:{id:reportId,username:'second_reader'}}]};
     else if (p.action === "reader_detail") data={reader:{id:p.id,username:'first_reader'},account:{},jobs:[],history:[]};
     else if (p.action === "report_detail")
       data = {
@@ -338,11 +346,13 @@ test('artwork queue shows both covers and opens review with resolution controls'
  click(w,'Review');
  await until(()=>w.document.querySelector('.cover-comparison'));
  click(w,'Mark resolved');
- const reason=w.document.querySelector('dialog textarea');reason.value='Verified replacement artwork';
- reason.form.dispatchEvent(new w.Event('submit',{cancelable:true}));
+ assert.equal(w.document.querySelector('dialog textarea'),null);
+ assert.equal(calls.some(call=>call.action==='book-cover-selection'),false);
+ w.document.querySelector('dialog form').dispatchEvent(new w.Event('submit',{cancelable:true}));
  await until(()=>calls.some(call=>call.action==='review_book_artwork'));
  const call=calls.find(call=>call.action==='review_book_artwork');
  assert.equal(call.target_id,id);assert.equal(call.expected_updated_at,'book-revision');assert.equal(call.payload.decision,'resolved');
+ assert.match(call.reason,/marked artwork reports resolved/);
  dom.window.close();
 });
 test('clicking the reporter count opens individual profiles and compares each submitted image',async()=>{
@@ -410,4 +420,56 @@ test('catalog comparison image can be explicitly pinned without a typed reason',
  w.document.querySelector('dialog form').dispatchEvent(new w.Event('submit',{cancelable:true}));
  await until(()=>calls.some(call=>call.action==='set_book_cover'));
  const saved=calls.find(call=>call.action==='set_book_cover');assert.equal(saved.payload.url,'https://images.isbndb.com/old.jpg');assert.equal(saved.expected_updated_at,'cover-revision');dom.window.close();
+});
+
+test('older artwork queue loads a work-matched current cover in one batch and opens a web book preview', async () => {
+  const idInApp = 'nv_9781408884430';
+  const url = 'https://images.isbndb.com/app-cover.jpg';
+  const { w, dom, calls } = await app({ queueSelection: null, appCovers: {
+    [idInApp]: { catalogWorkId: id, url },
+  } });
+  await until(() => w.document.querySelector('nav'));
+  click(w, 'Book artwork');
+  await until(() => w.document.querySelector('.artwork-queue-row img[alt="Current catalog cover"]')?.src === url);
+  const reads = calls.filter(call => call.action === 'book-cover-selection');
+  assert.deepEqual(reads.map(call => [...call.volumeIds]), [[idInApp]]);
+  click(w, 'View book');
+  await until(() => w.document.querySelector('.artwork-book-info'));
+  assert.match(w.document.querySelector('dialog').textContent, /Catalog synopsis for desktop preview/);
+  assert.match(w.document.querySelector('dialog').textContent, /768 pages/);
+  assert.ok(w.document.querySelector('dialog').open);
+  assert.equal(calls.some(call => call.action === 'find_book_covers'), false);
+  dom.window.close();
+});
+
+test('a current cover from another catalog work is never used in the queue', async () => {
+  const { w, dom } = await app({ queueSelection: null, appCovers: {
+    nv_9781408884430: { catalogWorkId: reportId, url: 'https://images.isbndb.com/unrelated.jpg' },
+  } });
+  await until(() => w.document.querySelector('nav'));
+  click(w, 'Book artwork');
+  await until(() => w.document.querySelector('.artwork-queue-row')?.textContent.includes('No cover selected'));
+  assert.equal(w.document.querySelector('.artwork-queue-row img[alt="Current catalog cover"]'), null);
+  dom.window.close();
+});
+
+test('dismissing artwork reports still requires a reason', async () => {
+  const { w, dom, calls } = await app();
+  await until(() => w.document.querySelector('nav'));
+  click(w, 'Book artwork');
+  await until(() => w.document.querySelector('.artwork-queue-row'));
+  click(w, 'Review');
+  await until(() => w.document.querySelector('.cover-comparison'));
+  click(w, 'Dismiss reports');
+  const reason = w.document.querySelector('dialog textarea');
+  assert.ok(reason.required);
+  reason.form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+  assert.equal(calls.some(call => call.action === 'review_book_artwork'), false);
+  reason.value = 'The reported issue could not be reproduced.';
+  reason.form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+  await until(() => calls.some(call => call.action === 'review_book_artwork'));
+  const decision = calls.find(call => call.action === 'review_book_artwork');
+  assert.equal(decision.payload.decision, 'dismissed');
+  assert.equal(decision.reason, reason.value);
+  dom.window.close();
 });

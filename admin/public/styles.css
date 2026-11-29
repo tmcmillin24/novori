@@ -251,18 +251,22 @@ nav {
   gap: 2px;
 }
 .nav-label {
-  padding: 0 10px 4px;
-  color: var(--rail-muted);
-  font-size: 11px;
-  font-weight: 600;
+  padding: 8px 10px 5px;
+  border-top: 1px solid #4c493d;
+  color: #a6a296;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  cursor: default;
 }
 nav button.secondary {
   justify-content: flex-start;
   background: transparent;
   border-color: transparent;
-  color: var(--rail-muted);
+  color: var(--rail-text);
   text-align: left;
-  padding: 7px 10px;
+  padding: 7px 14px;
   font-weight: 500;
 }
 nav button.secondary:not(.active):hover:not(:disabled) {
@@ -976,7 +980,7 @@ dialog > .panel {
 }
 .artwork-queue-row, .artwork-queue-head {
   display: grid;
-  grid-template-columns: minmax(135px, 2fr) minmax(76px, .9fr) minmax(88px, .9fr) minmax(95px, 1fr) minmax(70px, auto);
+  grid-template-columns: minmax(135px, 2fr) minmax(76px, .9fr) minmax(88px, .9fr) minmax(95px, 1fr) minmax(84px, .6fr);
   gap: 14px;
   align-items: center;
   padding: 16px 18px;
@@ -987,6 +991,15 @@ dialog > .panel {
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
+}
+.artwork-queue-head > :not(:first-child),
+.queue-artwork,
+.queue-reporters {
+  text-align: center;
+}
+.queue-artwork {
+  display: grid;
+  justify-items: center;
 }
 .artwork-queue-row + .artwork-queue-row {
   border-top: 1px solid var(--line);
@@ -1012,12 +1025,48 @@ dialog > .panel {
 .queue-reporters .link {
   min-height: 32px;
   padding-block: 4px;
+  justify-content: center;
+  text-align: center;
 }
 .queue-controls {
   display: grid;
-  justify-items: start;
-  gap: 6px;
+  justify-items: center;
+  gap: 3px;
   font-size: 12px;
+}
+.queue-controls .queue-book-link {
+  justify-content: center;
+  text-align: center;
+  min-height: 34px;
+}
+.artwork-book-dialog {
+  width: min(660px, calc(100vw - 32px));
+}
+.artwork-book-info {
+  display: grid;
+  grid-template-columns: minmax(84px, 136px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  margin-block: 12px 18px;
+}
+.artwork-book-cover {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 2 / 3;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+}
+.artwork-book-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.artwork-book-info .hint {
+  margin-bottom: 5px;
+}
+.artwork-book-dialog > a {
+  margin-inline-end: 14px;
 }
 .queue-mobile-label {
   display: none;
@@ -1171,9 +1220,6 @@ dialog > .panel {
   .queue-mobile-label {
     display: block;
     margin-bottom: 4px;
-  }
-  .queue-controls {
-    justify-items: end;
   }
 }
 @media (max-width: 700px) {

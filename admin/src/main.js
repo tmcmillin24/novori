@@ -121,6 +121,7 @@ async function api(action, data = {}) {
   return result.data;
 }
 function openDialog(title, description) {
+  dialog.classList.remove('artwork-book-dialog');
   dialog.replaceChildren(el("h2", title), el("p", description));
   if (!dialog.open) dialog.showModal();
   return dialog;
@@ -497,6 +498,68 @@ function artworkImage(url, label, empty, className) {
   return add(frame, image);
 }
 
+async function readArtworkPreviews(rows) {
+  const volumeIds = [...new Set(rows.map(row => row.book_id)
+    .filter(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(id)))];
+  if (!volumeIds.length) return {};
+  const { data, error } = await client.functions.invoke('book-cover-selection', {
+    body: { volumeIds },
+    timeout: 10000,
+  });
+  if (error || !data?.ok) throw new Error('Could not load the current app covers.');
+  return data.data.details;
+}
+
+function appCoverForWork(previews, row) {
+  const preview = previews?.[row.book_id];
+  return preview?.catalogWorkId === row.work_id ? safeAdminCover(preview.url) : null;
+}
+
+function artworkVolumeInfo(snapshot, bookId) {
+  const entries = snapshot.editions ?? [];
+  return (entries.find(edition => edition.provider_book_id === bookId) ?? entries[0])?.metadata?.volumeInfo;
+}
+
+async function showArtworkBook(row, savedSnapshot) {
+  const requestGeneration = generation;
+  let snapshot = savedSnapshot;
+  let currentUrl = snapshot?.selection?.url ?? row.selection?.url ?? row.app_cover_url;
+  const d = openDialog(row.title, (row.authors ?? []).join(', '));
+  d.classList.add('artwork-book-dialog');
+  const loading = el('p', 'Loading book details…', 'hint');
+  const close = button('Close', () => d.close());
+  d.append(loading, close);
+  try {
+    if (!snapshot && writable()) snapshot = await api('book_cover_options', { work_id: row.work_id });
+    currentUrl = snapshot?.selection?.url ?? currentUrl ??
+      appCoverForWork(await (row.previewLookup ?? readArtworkPreviews([row])), row);
+  } catch {
+    // The queue still has the reported title and author if older catalog data is unavailable.
+  }
+  if (!d.open || !loading.isConnected || generation !== requestGeneration) return;
+  const book = artworkVolumeInfo(snapshot ?? {}, row.book_id);
+  const content = el('div', undefined, 'artwork-book-info');
+  const facts = el('div');
+  for (const fact of [
+    book?.subtitle,
+    [book?.publisher, book?.publishedDate].filter(Boolean).join(' · '),
+    book?.pageCount > 0 && `${book.pageCount} pages`,
+    Array.isArray(book?.industryIdentifiers) &&
+      book.industryIdentifiers.find(item => item?.type === 'ISBN_13')?.identifier,
+  ]) if (fact) facts.append(el('p', fact, 'hint'));
+  if (typeof book?.description === 'string' && book.description.trim())
+    facts.append(el('p', book.description, 'body-text'));
+  else facts.append(el('p', 'No catalog description available.', 'hint'));
+  add(content, artworkImage(currentUrl, 'Current book cover', 'No current cover', 'artwork-book-cover'), facts);
+  const link = el('a', 'Open in Novori');
+  link.href = `https://novori.link/book/${encodeURIComponent(row.book_id)}`;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  loading.remove();
+  d.insertBefore(content, close);
+  d.insertBefore(link, close);
+}
+
 function artworkReviewActions(row) {
   if (!writable() || !row?.pending_count) return null;
   const actions = el('div', undefined, 'artwork-review-actions');
@@ -513,7 +576,7 @@ async function showBookCovers(target, row, showReporters = false) {
   const requestGeneration=++generation;
   let snapshot=await api('book_cover_options',target);
   if(generation!==requestGeneration)return;
-  const metadata = snapshot.editions[0]?.metadata?.volumeInfo;
+  const metadata = artworkVolumeInfo(snapshot, row?.book_id);
   const title = row?.title || metadata?.title || 'Book artwork';
   const panel = detail(title, (row?.authors ?? metadata?.authors ?? []).join(', '));
   const toolbar = el('div', undefined, 'artwork-detail-actions');
@@ -529,6 +592,7 @@ async function showBookCovers(target, row, showReporters = false) {
     gridTitle.focus({ preventScroll: true });
     gridTitle.scrollIntoView?.({ block: 'start' });
   }, 'primary'));
+  if (row?.book_id) toolbar.append(button('View book', () => showArtworkBook(row, snapshot), 'link'));
   const review = artworkReviewActions(row);
   if (review) toolbar.append(review);
   panel.append(toolbar, current, reportList, gridTitle);
@@ -637,9 +701,9 @@ async function showBookCovers(target, row, showReporters = false) {
     comparison('Reported cover', report?.cover_url, report
       ? `${artworkReason(report.reason)} · ${reporterName(report.reporter)}`
       : 'No reader report for this book.', 'No image submitted');
-    comparison('Current catalog cover', snapshot.selection?.url, snapshot.selection?.locked
+    comparison('Current catalog cover', snapshot.selection?.url ?? row?.app_cover_url, snapshot.selection?.locked
       ? 'Manually locked across Novori.'
-      : 'Selection saved in the catalog. Devices may still show a cached cover.', 'No catalog cover selected', true);
+      : snapshot.selection?.url ? 'Selection saved in the catalog.' : 'Catalog artwork returned for this book.', 'No catalog cover selected', true);
   }
 
   function render() {
@@ -665,6 +729,14 @@ async function showBookCovers(target, row, showReporters = false) {
   }catch(error){showError(error.message,panel);}finally{fetchButton.disabled=false;}};
   manual.onsubmit=event=>{event.preventDefault();const safe=safeAdminCover(url.value.trim());if(!safe){showError('Use a stable HTTPS image URL from ISBNdb, Hardcover, Google Books or Open Library.',manual);return;}card({url:safe,title,provider:'Manual URL'});};
   render();
+  if (!snapshot.selection?.url && row?.previewLookup && !row.app_cover_url) {
+    void row.previewLookup.then(previews => {
+      const url = appCoverForWork(previews, row);
+      if (!url || !current.isConnected) return;
+      row.app_cover_url = url;
+      if (!snapshot.selection?.url) renderComparison();
+    }).catch(() => {});
+  }
 }
 
 function decision(
@@ -680,7 +752,8 @@ function decision(
   if (preview) { const image = el("img",undefined,"cover-preview"); image.src = preview; image.alt = "Selected replacement cover"; image.referrerPolicy = "no-referrer"; d.append(image); }
   const form = el("form");
   const coverAction = ["set_book_cover","undo_book_cover"].includes(action);
-  const reason = coverAction ? null : field(form, "Decision reason", {type:"textarea",max:1000});
+  const resolveArtwork = action === 'review_book_artwork' && payload.decision === 'resolved';
+  const reason = coverAction || resolveArtwork ? null : field(form, "Decision reason", {type:"textarea",max:1000});
   if(reason) reason.minLength = 5;
   let duration;
   if (action === "suspend_reader") {
@@ -701,7 +774,8 @@ function decision(
   let submitted;
   const submit = el(
     "button",
-    coverAction ? (action === "set_book_cover" ? "Use this cover" : "Undo cover change") : "Confirm decision",
+    coverAction ? (action === "set_book_cover" ? "Use this cover" : "Undo cover change") :
+      resolveArtwork ? "Confirm resolution" : "Confirm decision",
     action === "ban_reader" || action === "remove_content" ? "danger" : "",
   );
   submit.type = "submit";
@@ -717,12 +791,17 @@ function decision(
     e.preventDefault();
     submit.disabled = true;
     try {
+      if (reason && reason.value.trim().length < 5) {
+        showError('Enter a decision reason of at least 5 characters.', d);
+        reason.focus();
+        return;
+      }
       submitted ??= {
         target_type: target.type,
         target_id: target.id,
         request_id,
         expected_updated_at: expected,
-        reason: reason?.value.trim(),
+        reason: resolveArtwork ? 'Administrator marked artwork reports resolved.' : reason?.value.trim(),
         payload: {
           ...payload,
           ...(duration ? { hours: Number(duration.value) } : {}),
@@ -814,7 +893,8 @@ const screens = {
 
     const queue = el('div', undefined, 'artwork-queue');
     const columns = el('div', undefined, 'artwork-queue-head');
-    for (const label of ['Book & issue', 'Last reported image', 'Current catalog', 'Reporters', '']) columns.append(el('span', label));
+    for (const label of ['Book & issue', 'Last reported image', 'Current catalog cover', 'Reporters', '']) columns.append(el('span', label));
+    const missingPreviews = [];
     if (d.rows.length) queue.append(columns);
     else queue.append(el('p', 'No cover reports in this view.', 'empty'));
     for (const row of d.rows) {
@@ -830,9 +910,12 @@ const screens = {
       const reported = add(el('div', undefined, 'queue-artwork'),
         el('small', 'Last reported image', 'queue-mobile-label'),
         artworkImage(row.reported_cover_url, 'Most recent image submitted', 'No image submitted', 'artwork-thumb'));
+      const selectedCover = safeAdminCover(row.selection?.url);
       const current = add(el('div', undefined, 'queue-artwork'),
-        el('small', 'Current catalog', 'queue-mobile-label'),
-        artworkImage(row.selection?.url, 'Current catalog cover', row.selection === undefined ? 'Unavailable' : 'No cover selected', 'artwork-thumb'));
+        el('small', 'Current catalog cover', 'queue-mobile-label'));
+      const thumbnail = artworkImage(selectedCover, 'Current catalog cover', 'Loading cover…', 'artwork-thumb');
+      current.append(thumbnail);
+      if (!selectedCover) missingPreviews.push({ row, thumbnail });
       const reporters = el('div', undefined, 'queue-reporters');
       if (writable() && row.report_count === 1 && row.reporter) {
         reporters.append(el('strong', reporterName(row.reporter)));
@@ -845,15 +928,24 @@ const screens = {
       reporters.append(el('small', `${row.pending_count} pending`));
       const controls = el('div', undefined, 'queue-controls');
       if (writable()) controls.append(button('Review', () => showBookCovers({ work_id: row.work_id }, row)));
-      const link = el('a', 'Open book');
-      link.href = `https://novori.link/book/${encodeURIComponent(row.book_id)}`;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      controls.append(link);
+      controls.append(button('View book', () => showArtworkBook(row), 'link queue-book-link'));
       item.append(book, reported, current, reporters, controls);
       queue.append(item);
     }
     main.append(queue);
+    if (missingPreviews.length) {
+      const update = (previews, empty) => {
+        if (!queue.isConnected) return;
+        for (const { row, thumbnail } of missingPreviews) {
+          row.app_cover_url = appCoverForWork(previews, row);
+          thumbnail.replaceWith(artworkImage(row.app_cover_url, 'Current catalog cover', empty, 'artwork-thumb'));
+        }
+      };
+      const lookup = readArtworkPreviews(missingPreviews.map(item => item.row));
+      for (const { row } of missingPreviews) row.previewLookup = lookup;
+      void lookup.then(previews => update(previews, 'No cover selected'))
+        .catch(() => update(null, 'Cover unavailable'));
+    }
     if (d.total > 50) pager(main, d.total);
   },
   reports(main, d) {

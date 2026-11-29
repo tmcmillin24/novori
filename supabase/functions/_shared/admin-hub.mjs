@@ -369,7 +369,9 @@ export async function dispatchAdmin(client, identity, input, settings = {}) {
     if (!['resolved','dismissed'].includes(input.payload?.decision)) throw new AdminError('Choose a valid book report decision.');
     return check(await client.rpc('novori_admin_review_book_artwork', {
       p_actor: user.id, p_work: validateId(input.target_id), p_expected: input.expected_updated_at,
-      p_decision: input.payload.decision, p_reason: input.reason, p_request: validateId(input.request_id),
+      p_decision: input.payload.decision,
+      p_reason: input.payload.decision === 'resolved' ? 'Administrator marked artwork reports resolved.' : input.reason,
+      p_request: validateId(input.request_id),
     }));
   }
   if (action === "reports") {
