@@ -830,28 +830,39 @@ const writable = () =>
   identity.role === "owner" || identity.role === "moderator";
 const screens = {
   overview(main, d) {
-    const work = el('section', undefined, 'panel');
-    work.append(el('h2', 'Review queues'));
+    const work = add(el('section', undefined, 'panel overview-panel overview-review'), el('h2', 'Review queues'));
+    const queues = el('div', undefined, 'overview-list');
     for (const [key, title, count] of [
       ['book_reports', 'Book artwork', d.pending_artwork],
       ['reports', 'Content reports', d.pending_reports],
       ['screenings', 'Flagged submissions', d.pending_screenings],
     ]) {
       const item = button('', () => navigate(key), 'overview-queue');
-      item.append(el('strong', title), el('span', count == null ? 'Open queue' : `${count} pending`), el('span', '→', 'queue-arrow'));
-      work.append(item);
+      const arrow = el('span', '→', 'queue-arrow');
+      arrow.setAttribute('aria-hidden', 'true');
+      add(item, el('strong', title), count == null ? null : el('span', `${count} pending`, count > 0 ? 'pending-total' : 'overview-count'), arrow);
+      queues.append(item);
     }
-    const stats = el('section', undefined, 'panel');
-    stats.append(el('h2', 'Community'));
-    table(stats, ['Activity', 'Total'], [['Readers', d.readers], ['Clubs', d.clubs], ['Posts', d.posts]]);
-    main.append(add(el('div', undefined, 'overview-panels'), work, stats));
-    const worker = el('section', undefined, 'panel');
-    worker.append(el('h2', 'Background processing'),
-      el('p', d.worker?.last_heartbeat ? `Last successful run · ${date(d.worker.last_heartbeat)}` : 'No successful run recorded.'));
-    table(worker, ['Queue', 'Pending'], [
-      ['Account jobs', d.auth_jobs], ['Report emails', d.pending_alerts], ['Screening emails', d.pending_screening_alerts],
-    ]);
-    main.append(worker);
+    work.append(queues);
+
+    const summaries = [
+      ['Community', [['Readers', d.readers], ['Clubs', d.clubs], ['Posts', d.posts]]],
+      ['Background processing', [
+        ['Account jobs', d.auth_jobs], ['Report emails', d.pending_alerts], ['Screening emails', d.pending_screening_alerts],
+      ]],
+    ];
+    const overview = add(el('div', undefined, 'overview-panels'), work);
+    for (const [title, entries] of summaries) {
+      const metrics = el('dl', undefined, 'overview-list');
+      for (const [label, total] of entries)
+        metrics.append(add(el('div', undefined, 'overview-metric'), el('dt', label), el('dd', total ?? '—')));
+      overview.append(add(el('section', undefined, 'panel overview-panel'), el('h2', title), metrics));
+    }
+    const heartbeat = d.worker?.last_heartbeat;
+    overview.lastElementChild.append(el('p', heartbeat
+      ? `Last successful run · ${date(heartbeat)}`
+      : 'No successful run recorded.', 'overview-heartbeat'));
+    main.append(overview);
   },
   book_reports(main, d) {
     const toolbar = el('div', undefined, 'artwork-queue-toolbar');
