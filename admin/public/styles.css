@@ -808,7 +808,13 @@ dialog > .panel {
     max-height: 62dvh;
     overflow-y: auto;
     overscroll-behavior-y: contain;
-    gap: 10px;
+    gap: 2px;
+  }
+  .nav-group {
+    display: contents;
+  }
+  .nav-label {
+    display: none;
   }
   nav button.secondary {
     min-height: 44px;
