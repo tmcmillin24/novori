@@ -1321,20 +1321,46 @@ dialog > .panel {
   }
 }
 @media (max-width: 700px) {
-  .queue-reporters,
-  .queue-controls {
-    grid-column: 1 / -1;
+  .artwork-queue-row {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .artwork-book {
+    grid-column: 1 / 5;
+    grid-row: 1;
+  }
+  .artwork-book h2 {
+    line-height: 22px;
   }
   .queue-reporters {
-    margin-top: 2px;
-    text-align: left;
+    position: relative;
+    grid-column: 5 / -1;
+    grid-row: 1;
+    align-self: start;
+    text-align: right;
+    line-height: 22px;
   }
   .queue-reporters .link {
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    line-height: 22px;
+    text-align: right;
+    vertical-align: top;
+  }
+  .queue-reporters .link::after {
+    content: "";
+    position: absolute;
+    inset: 0;
     min-height: 44px;
-    justify-content: flex-start;
-    text-align: left;
+  }
+  .queue-reporters small {
+    line-height: 1.6;
+  }
+  .artwork-queue-row > .queue-artwork {
+    grid-column: span 3;
   }
   .queue-controls {
+    grid-column: 1 / -1;
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
     gap: 8px;
