@@ -27,6 +27,8 @@ async function app({
   usage,
   queueSelection = { url: "https://images.isbndb.com/old.jpg" },
   appCovers = {},
+  detailSelection = { url: "https://images.isbndb.com/old.jpg", locked: false },
+  editionCover = null,
 } = {}) {
   const dom = new JSDOM(html, {
       url: "https://admin.novori.link",
@@ -103,7 +105,7 @@ async function app({
         total: 1,
       };
     else if (p.action === "book_reports") data = { rows: [{ work_id: id, title: 'House of Sky and Breath', authors: ['Sarah J. Maas'], book_id:'nv_9781408884430', report_count: 3, pending_count: 3, wrong_cover_count: 1, blurry_cover_count: 2, missing_cover_count:0, status:'pending', revision:'book-revision', updated_at:'2026-10-16T00:00:00Z', reported_cover_url:'https://images.isbndb.com/reported.jpg', selection:queueSelection }], total:1 };
-    else if (['book_cover_options','find_book_covers'].includes(p.action)) data={work_id:id,revision:'cover-revision',selection:{url:'https://images.isbndb.com/old.jpg',locked:false},editions:[{metadata:{volumeInfo:{title:'House of Sky and Breath',authors:['Sarah J. Maas'],description:'Catalog synopsis for desktop preview.',pageCount:768}}}],options:[{url:'https://images.isbndb.com/new.jpg',title:'House of Sky and Breath',provider:'isbndb',isbn:'9781526625472'}],history:[],warnings:[],reports_total:2,reports:[{id,cover_url:'https://images.isbndb.com/reported.jpg',reason:'blurry_cover',updated_at:'2026-11-01T12:00:00Z',reporter:{id,username:'first_reader',display_name:'First Reader'}},{id:reportId,cover_url:null,reason:'missing_cover',reporter:{id:reportId,username:'second_reader'}}]};
+    else if (['book_cover_options','find_book_covers'].includes(p.action)) data={work_id:id,revision:'cover-revision',selection:detailSelection,editions:[{provider_book_id:'nv_9781408884430',metadata:{volumeInfo:{title:'House of Sky and Breath',authors:['Sarah J. Maas'],description:'Catalog synopsis for desktop preview.',pageCount:768,imageLinks:{thumbnail:editionCover}}}}],options:[{url:'https://images.isbndb.com/new.jpg',title:'House of Sky and Breath',authors:['Sarah J. Maas'],provider:'isbndb',isbn:'9781526625472'}],history:[],warnings:[],reports_total:2,reports:[{id,cover_url:'https://images.isbndb.com/reported.jpg',reason:'blurry_cover',updated_at:'2026-11-01T12:00:00Z',reporter:{id,username:'first_reader',display_name:'First Reader'}},{id:reportId,cover_url:null,reason:'missing_cover',reporter:{id:reportId,username:'second_reader'}}]};
     else if (p.action === "reader_detail") data={reader:{id:p.id,username:'first_reader'},account:{},jobs:[],history:[]};
     else if (p.action === "report_detail")
       data = {
@@ -392,7 +394,10 @@ test('book report picker previews options and requires confirmation before repla
  const comparison=w.document.querySelector('.cover-comparison');assert.match(comparison.textContent,/Reported cover/);assert.match(comparison.textContent,/Current catalog cover/);
  assert.equal(comparison.querySelector('img').src,'https://images.isbndb.com/reported.jpg');
  assert.equal(comparison.querySelectorAll('img')[1].src,'https://images.isbndb.com/old.jpg');
- const image=w.document.querySelector('.cover-option img'),use=w.document.querySelector('.cover-option button');
+ const option=w.document.querySelector('.cover-option');
+ assert.match(option.textContent,/Sarah J\. Maas/);
+ assert.doesNotMatch(option.textContent,/9781526625472|isbndb/i);
+ const image=option.querySelector('img'),use=option.querySelector('button');
  assert.equal(use.disabled,true);image.dispatchEvent(new w.Event('error'));assert.equal(use.disabled,true);image.dispatchEvent(new w.Event('load'));assert.equal(use.disabled,false);
  use.click();assert.equal(calls.some(call=>call.action==='set_book_cover'),false);
  assert.equal(w.document.querySelector('dialog img').src,'https://images.isbndb.com/new.jpg');
@@ -471,5 +476,47 @@ test('dismissing artwork reports still requires a reason', async () => {
   const decision = calls.find(call => call.action === 'review_book_artwork');
   assert.equal(decision.payload.decision, 'dismissed');
   assert.equal(decision.reason, reason.value);
+  dom.window.close();
+});
+
+test('artwork review retains the current cover from the queue when the editor has no selection', async () => {
+  const { w, dom, calls } = await app({ detailSelection: null });
+  await until(() => w.document.querySelector('nav'));
+  click(w, 'Book artwork');
+  await until(() => w.document.querySelector('.artwork-queue-row'));
+  click(w, 'Review');
+  await until(() => w.document.querySelector('.cover-comparison'));
+  assert.equal(w.document.querySelector('img[alt="Current catalog cover"]').src, 'https://images.isbndb.com/old.jpg');
+  assert.equal(calls.some(call => call.action === 'book-cover-selection'), false);
+  dom.window.close();
+});
+
+test('artwork review labels exact-edition artwork when no current selection is available', async () => {
+  const url = 'https://images.isbndb.com/edition-cover.jpg';
+  const { w, dom } = await app({ detailSelection: null, queueSelection: null, editionCover: url });
+  await until(() => w.document.querySelector('nav'));
+  click(w, 'Book artwork');
+  await until(() => w.document.querySelector('.artwork-queue-row'));
+  click(w, 'Review');
+  await until(() => w.document.querySelector('img[alt="Catalog edition cover"]'));
+  assert.equal(w.document.querySelector('img[alt="Catalog edition cover"]').src, url);
+  assert.match(w.document.querySelector('.cover-comparison').textContent, /No current selection is available/);
+  dom.window.close();
+});
+
+test('the navigation menu opens, closes on Escape, and closes after choosing a tab', async () => {
+  const { w, dom, calls } = await app();
+  await until(() => w.document.querySelector('nav'));
+  const toggle = w.document.querySelector('[aria-controls="admin-navigation"]');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  toggle.click();
+  await until(() => !toggle.disabled);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  toggle.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  toggle.click();
+  click(w, 'Book artwork');
+  await until(() => calls.some(call => call.action === 'book_reports'));
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
   dom.window.close();
 });
