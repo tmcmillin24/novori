@@ -9,12 +9,13 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useNovoriTheme } from "../context/theme-context";
-import { NOVORI_TAB_BAR_HEIGHT } from "./NovoriBottomBar";
+import { bookDetailLayout } from "./book-detail-layout";
 import BookCoverImage from "./BookCoverImage";
 import type { CanonicalCoverInput } from "../lib/canonical-book-covers";
 import { displayBookTitle } from "../lib/book-title";
 type Props = {
   title?: string;
+  subtitle?: string;
   authors?: string[];
   cover: CanonicalCoverInput;
   onBack: () => void;
@@ -25,6 +26,7 @@ type Props = {
 /** Same hero geometry in both resolving routes; no separate splash-sized cover. */
 export default function BookDetailLoading({
   title,
+  subtitle,
   authors = [],
   cover,
   onBack,
@@ -75,14 +77,13 @@ export default function BookDetailLoading({
           ))}
         </View>
       </View>
-      <ScrollView contentInsetAdjustmentBehavior="never" contentContainerStyle={styles.content}>
-        <View style={[styles.hero, compact && styles.compactHero]}>
+      <ScrollView contentInsetAdjustmentBehavior="never" automaticallyAdjustContentInsets={false} contentContainerStyle={bookDetailLayout.scrollContent}>
+        <View style={compact ? bookDetailLayout.compactHero : bookDetailLayout.hero}>
           <BookCoverImage
             {...cover}
             resizeMode="cover"
             style={[
-              styles.cover,
-              compact && styles.compactCover,
+              compact ? bookDetailLayout.compactCover : bookDetailLayout.cover,
               { backgroundColor: colors.elevated ?? colors.surface },
             ]}
           />
@@ -91,7 +92,7 @@ export default function BookDetailLoading({
               <Text
                 style={[
                   styles.title,
-                  compact && styles.compactTitle,
+                  compact && bookDetailLayout.compactTitle,
                   { color: colors.text },
                 ]}
               >
@@ -105,6 +106,7 @@ export default function BookDetailLoading({
                 ]}
               />
             )}
+            {subtitle && !compact ? <Text style={[styles.subtitle, { color: colors.secondaryText }]}>{subtitle}</Text> : null}
             {authors.length ? (
               <Text
                 style={[
@@ -174,29 +176,16 @@ export default function BookDetailLoading({
   );
 }
 const styles = StyleSheet.create({
-  topBar: {
-    minHeight: 52,
-    paddingHorizontal: 14,
-    paddingTop: 4,
-    paddingBottom: 4,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
+  topBar: bookDetailLayout.topBar,
   back: { flexDirection: "row", alignItems: "center", paddingVertical: 8, paddingRight: 10, alignSelf: 'flex-start' },
   actions: { flexDirection: "row", gap: 6 },
   circle: { width: 44, height: 44, borderRadius: 22, borderWidth: 1 },
-  content: { paddingHorizontal: 20, paddingBottom: 60 + NOVORI_TAB_BAR_HEIGHT },
-  hero: { alignItems: "center", paddingTop: 12 },
-  cover: { width: 155, height: 232, borderRadius: 10 },
   copy: { alignSelf: "stretch", alignItems: "center" },
   title: {
     fontFamily: "PlayfairDisplay_700Bold",
-    fontSize: 30,
-    lineHeight: 37,
-    textAlign: "center",
-    marginTop: 24,
+    ...bookDetailLayout.title,
   },
+  subtitle: { ...bookDetailLayout.subtitle, fontFamily: "PlayfairDisplay_600SemiBold" },
   author: {
     fontFamily: "Inter_500Medium",
     fontSize: 15,
@@ -213,19 +202,5 @@ const styles = StyleSheet.create({
   retry: { alignItems: "center", marginTop: 14 },
   skeleton: { marginTop: 18, gap: 20, opacity: 0.55 },
   row: { flexDirection: "row", justifyContent: "space-between" },
-  compactHero: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 16,
-    paddingTop: 6,
-    paddingBottom: 8,
-  },
-  compactCover: { width: 108, height: 162, borderRadius: 12 },
   compactCopy: { flex: 1, minWidth: 0, paddingTop: 5 },
-  compactTitle: {
-    fontSize: 27,
-    lineHeight: 32,
-    marginTop: 0,
-    textAlign: "left",
-  },
 });

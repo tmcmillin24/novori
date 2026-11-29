@@ -3,6 +3,7 @@ import { useBrowsingNavigationScroll } from '../../../components/BrowsingNavigat
 import RemoveBookConfirmSheet from '../../../components/RemoveBookConfirmSheet';
 import { NOVORI_TAB_BAR_HEIGHT } from '../../../components/NovoriBottomBar';
 import BookDetailLoading from '../../../components/BookDetailLoading';
+import { bookDetailLayout } from '../../../components/book-detail-layout';
 import { discoverOpening, openingAuthors, readSearchOpening, searchSeriesOpening, type BookDetailParams } from '../../../lib/discover-book-opening';
 import EnlargeableBookCover from '../../../components/EnlargeableBookCover';
 import {publicBookCache,bookExtraKey} from '../../../lib/public-book-cache';
@@ -1131,7 +1132,7 @@ function SeriesBookOpeningRoute({params}: {params: BookDetailParams}) {
 
   if (!result) {
     return <BookDetailLoading
-      title={params.clickedTitle} authors={authors}
+      title={params.clickedTitle} subtitle={params.clickedSubtitle} authors={authors}
       cover={{hardcoverBookId:bookId,existingCoverUrl:params.coverUrl}}
       compact={params.source === 'library' || params.source === 'profile'} onBack={onBack}
     />;
@@ -1147,8 +1148,9 @@ function SeriesBookOpeningRoute({params}: {params: BookDetailParams}) {
   return <BookDetailsScreen key={book.id} initialSeries={snapshot} initialBook={book} seriesMemberId={bookId} seriesLookupId={seriesId} params={{
     id:book.id, source:params.source, canonicalizeWork:'0', coverUrl,
     trustedCover:coverUrl ? '1' : undefined,
-    clickedTitle:book.volumeInfo.title ?? params.clickedTitle,
-    clickedAuthors:JSON.stringify(book.volumeInfo.authors ?? authors),
+    clickedTitle:params.clickedTitle ?? book.volumeInfo.title,
+    clickedSubtitle:params.clickedSubtitle ?? book.volumeInfo.subtitle,
+    clickedAuthors:params.clickedAuthors ?? JSON.stringify(book.volumeInfo.authors ?? authors),
     clickedIsbn:getBookISBN(book),
     clickedRating:params.clickedRating, clickedRatingsCount:params.clickedRatingsCount,
   }}/>;
@@ -1174,7 +1176,8 @@ function SearchBookOpeningRoute({ params }: { params: BookDetailParams }) {
   }, [attempt, candidate]);
 
   if (!book) return <BookDetailLoading
-    title={params.clickedTitle} authors={openingAuthors(params.clickedAuthors)} onBack={onBack}
+    title={params.clickedTitle} subtitle={params.clickedSubtitle} authors={openingAuthors(params.clickedAuthors)} onBack={onBack}
+    backLabel={params.source === 'author' ? 'Author' : 'Discover'}
     cover={{googleBookId:params.id,existingCoverUrl:params.coverUrl}}
     retryEdition={failed ? () => {
       if (!candidate) { onBack(); return; }
@@ -1187,9 +1190,9 @@ function SearchBookOpeningRoute({ params }: { params: BookDetailParams }) {
   const opening: BookDetailParams = {
     id:book.id, source:params.source,
     coverUrl:series && !book.novoriWork?.resolvedSeriesEdition ? undefined : getNovoriSearchBookCover(book) ?? undefined,
-    clickedTitle:book.volumeInfo.title ?? params.clickedTitle,
-    clickedSubtitle:book.volumeInfo.subtitle,
-    clickedAuthors:JSON.stringify(book.volumeInfo.authors ?? []),
+    clickedTitle:book.id === params.id ? params.clickedTitle ?? book.volumeInfo.title : book.volumeInfo.title,
+    clickedSubtitle:book.id === params.id ? params.clickedSubtitle ?? book.volumeInfo.subtitle : book.volumeInfo.subtitle,
+    clickedAuthors:book.id === params.id && params.clickedAuthors ? params.clickedAuthors : JSON.stringify(book.volumeInfo.authors ?? []),
     clickedIsbn:getNovoriSearchBookIsbn(book) ?? undefined,
     clickedRating:book.novoriWork?.hardcoverRating?.toString(),
     clickedRatingsCount:book.novoriWork?.hardcoverRatingsCount?.toString(),
@@ -2772,7 +2775,7 @@ function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId,
 
   const displayBook: GoogleBook | null = book ?? opening?.book ?? null;
   if (loading && !displayBook) {
-    return <>{detailHandoff==='1'?<Stack.Screen options={{animation:'none'}}/>:null}<BookDetailLoading title={clickedTitle} authors={discoverClickedAuthors} cover={{googleBookId:id,existingCoverUrl:discoverCoverUrl}} compact={isSavedBookContext} onBack={handleBack} backLabel={backLabel}/></>;
+    return <>{detailHandoff==='1'?<Stack.Screen options={{animation:'none'}}/>:null}<BookDetailLoading title={clickedTitle} subtitle={params.clickedSubtitle} authors={discoverClickedAuthors} cover={{googleBookId:id,existingCoverUrl:discoverCoverUrl}} compact={isSavedBookContext} onBack={handleBack} backLabel={backLabel}/></>;
   }
 
   if (!displayBook) {
@@ -2953,6 +2956,7 @@ function BookDetailsScreen({ params, initialSeries, initialBook, seriesMemberId,
 
       <ScrollView {...browsingScroll}
         contentInsetAdjustmentBehavior="never"
+        automaticallyAdjustContentInsets={false}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.scrollContent}
       >
@@ -5358,17 +5362,7 @@ function createStyles(
     marginTop: 14,
   },
 
-  topBar: {
-    zIndex: 30,
-    minHeight: 52,
-    paddingHorizontal: 14,
-    paddingTop: 4,
-    paddingBottom: 4,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent:
-      'space-between',
-  },
+  topBar: { ...bookDetailLayout.topBar, zIndex: 30 },
 
   shareBookButton: {
     width: 44,
@@ -5403,24 +5397,16 @@ function createStyles(
     marginLeft: 1,
   },
 
-  scrollContent: {
-    paddingHorizontal: 20,
-    paddingBottom: 60 + NOVORI_TAB_BAR_HEIGHT,
-  },
+  scrollContent: bookDetailLayout.scrollContent,
   detailRetry: { alignItems: 'center', gap: 4, marginTop: 14 },
   detailRetryText: { color: colors.secondaryText, fontFamily: 'Inter_400Regular', fontSize: 14 },
   detailMetadataHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 26 },
   detailSeriesLabel: { flexShrink: 1, color: colors.softGold },
 
-  hero: {
-    alignItems: 'center',
-    paddingTop: 12,
-  },
+  hero: bookDetailLayout.hero,
 
   cover: {
-    width: 155,
-    height: 232,
-    borderRadius: 10,
+    ...bookDetailLayout.cover,
     backgroundColor: colors.elevated,
   },
 
@@ -5445,18 +5431,13 @@ function createStyles(
   title: {
     color: colors.text,
     fontFamily: 'PlayfairDisplay_700Bold',
-    fontSize: 30,
-    lineHeight: 37,
-    textAlign: 'center',
-    marginTop: 24,
+    ...bookDetailLayout.title,
   },
 
   subtitle: {
     color: colors.secondaryText,
     fontFamily: 'PlayfairDisplay_600SemiBold',
-    fontSize: 17,
-    textAlign: 'center',
-    marginTop: 5,
+    ...bookDetailLayout.subtitle,
   },
 
   author: {
@@ -5713,18 +5694,10 @@ function createStyles(
     paddingHorizontal: 0,
   },
 
-  libraryBookHero: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 16,
-    paddingTop: 6,
-    paddingBottom: 8,
-  },
+  libraryBookHero: bookDetailLayout.compactHero,
 
   libraryBookCover: {
-    width: 108,
-    height: 162,
-    borderRadius: 12,
+    ...bookDetailLayout.compactCover,
     backgroundColor:
       colors.surface,
   },
