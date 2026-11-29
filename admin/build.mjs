@@ -30,15 +30,15 @@ await build({
   target: ["safari17", "chrome120"],
 });
 await Promise.all(
-  ["index.html", "styles.css", "robots.txt", "favicon.ico", "novori-gold-tab.png", "apple-touch-icon.png"].map((name) =>
+  ["index.html", "styles.css", "robots.txt", "favicon.ico", "novori-rounded-tab.png", "apple-touch-icon.png"].map((name) =>
     copyFile(`public/${name}`, `dist/${name}`),
   ),
 );
 await copyFile("../assets/images/novori_appicon.png", "dist/novori.png");
 // Tabs with a cached icon URL can request the current artwork at that path.
 await Promise.all([
-  ...["novori-favicon.png", "novori-tab-gold.png", "admin-favicon-32.png"].map((name) =>
-    copyFile("public/novori-gold-tab.png", `dist/${name}`),
+  ...["novori-favicon.png", "novori-tab-gold.png", "admin-favicon-32.png", "novori-gold-tab.png"].map((name) =>
+    copyFile("public/novori-rounded-tab.png", `dist/${name}`),
   ),
   copyFile("public/apple-touch-icon.png", "dist/novori-touch-gold.png"),
 ]);
