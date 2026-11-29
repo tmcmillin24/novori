@@ -3090,12 +3090,22 @@ export function hasMoreBookSearchResults(term: string, startIndex: number, mode?
 }
 
 const readCompletedSearch = createBookReadCache<GoogleBookSearchItem[]>();
+type SearchOpeningCandidates = {
+  books: GoogleBookSearchItem[];
+  awaitingCoverIds: ReadonlySet<string>;
+};
+const pendingOpenableEditions = new Map<string, Promise<SearchOpeningCandidates | undefined>>();
 
 const completedSearchKey = (term: string, offset: number, mode?: 'author') =>
   `${searchPagesKey(term, mode)}:${offset}`;
 
+function bookSearchTerm(value: string, mode?: 'author') {
+  const isbn = !mode && /^(?:isbn[:\s]*)?[\dXx -]+$/i.test(value.trim()) ? normalizeSearchIsbn(value) : null;
+  return isbn ?? value;
+}
+
 export function peekNovoriBookSearch(title: string) {
-  return readCompletedSearch.peek(completedSearchKey(title, 0));
+  return readCompletedSearch.peek(completedSearchKey(bookSearchTerm(title), 0));
 }
 
 function needsSeriesVerification(book: GoogleBookSearchItem) {
@@ -3124,17 +3134,37 @@ function previewSearchWork(book: GoogleBookSearchItem, pendingKey?: string): Goo
 export async function resolvePendingSearchBook(book: GoogleBookSearchItem) {
   const key = book.novoriSearch?.pendingKey;
   if (!key) return book;
-  const rows = readCompletedSearch.peek(key) ?? await readCompletedSearch.pending(key);
-  const resolved = rows?.find(row => row.id === book.id) ??
-    rows?.find(row => searchBookIncludesEdition(row, book.id));
+  const pending = readCompletedSearch.pending(key);
+  const findEdition = (rows?: GoogleBookSearchItem[]) =>
+    rows?.find(row => row.id === book.id) ?? rows?.find(row => searchBookIncludesEdition(row, book.id));
+  const completed = findEdition(readCompletedSearch.peek(key));
+  if (completed) return completed;
+
+  const candidates = await pendingOpenableEditions.get(key);
+  if (candidates) {
+    const edition = findEdition(candidates.books);
+    if (edition && !candidates.awaitingCoverIds.has(edition.id)) return edition;
+  }
+
+  const resolved = findEdition(await pending);
   return resolved ?? { ...book, novoriSearch: book.novoriSearch?.verifySeries ? { verifySeries:true as const } : undefined };
 }
 
 
 export function searchNovoriBooks(searchTerm: string, startIndex = 0, options: {mode?: 'author'; onProgress?: (books: GoogleBookSearchItem[]) => void} = {}) {
-  const isbn = !options.mode && /^(?:isbn[:\s]*)?[\dXx -]+$/i.test(searchTerm.trim()) ? normalizeSearchIsbn(searchTerm) : null;
-  const term = isbn ?? searchTerm;
-  return readCompletedSearch(completedSearchKey(term, startIndex, options.mode), publish => loadNovoriBooks(term, startIndex, options.mode, publish), rows => !incompleteSearchResults.has(rows), options.onProgress);
+  const term = bookSearchTerm(searchTerm, options.mode);
+  const key = completedSearchKey(term, startIndex, options.mode);
+  return readCompletedSearch(key, async publish => {
+    let publishOpenable: (candidates?: SearchOpeningCandidates) => void = () => {};
+    const openable = new Promise<SearchOpeningCandidates | undefined>(resolve => { publishOpenable = resolve; });
+    pendingOpenableEditions.set(key, openable);
+    try {
+      return await loadNovoriBooks(term, startIndex, options.mode, publish, false, publishOpenable);
+    } finally {
+      publishOpenable();
+      if (pendingOpenableEditions.get(key) === openable) pendingOpenableEditions.delete(key);
+    }
+  }, rows => !incompleteSearchResults.has(rows), options.onProgress);
 }
 
 // Internal book lookups can reuse a visible search without requesting ratings for its neighbors.
@@ -3145,7 +3175,14 @@ export function searchNovoriBookWorkMetadata(title: string) {
     () => loadNovoriBooks(title, 0, undefined, undefined, true));
 }
 
-async function loadNovoriBooks(searchTerm: string, startIndex = 0, mode?: 'author', onProgress?: (books: GoogleBookSearchItem[]) => void, metadataOnly = false) {
+async function loadNovoriBooks(
+  searchTerm: string,
+  startIndex = 0,
+  mode?: 'author',
+  onProgress?: (books: GoogleBookSearchItem[]) => void,
+  metadataOnly = false,
+  publishOpenable?: (candidates: SearchOpeningCandidates) => void,
+) {
   const startedAt = Date.now();
   const timing = (stage: string) => { if (typeof __DEV__ !== 'undefined' && __DEV__) console.info('[Novori book search timing]', { stage, elapsedMs: Date.now() - startedAt, startIndex }); };
   const pagesKey = searchPagesKey(searchTerm, mode);
@@ -3397,6 +3434,10 @@ async function loadNovoriBooks(searchTerm: string, startIndex = 0, mode?: 'autho
       (!book.novoriWork?.series || book.novoriWork.resolvedSeriesEdition));
     for (const book of remaining) {
       if (book.novoriWork) book.novoriWork.canonicalCoverUrl = getBestEligibleGoogleWorkCover([book]);
+    }
+    if (remaining.length && publishOpenable) {
+      // Match the same ranked edition as the final results before checking its cover.
+      publishOpenable({ books: results, awaitingCoverIds: new Set(remaining.map(book => book.id)) });
     }
     await attachCatalogSearchCovers(remaining);
     bookWorkDetails.rememberVerified(results);

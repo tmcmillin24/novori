@@ -40,6 +40,7 @@ export function discoveryAuthorKey(book: Card): string {
 const fillRead = createBookReadCache<Card | null>(5 * 60_000, 300);
 const identity = (book: Card) => JSON.stringify([book.id ?? book.coverBookId, book.title, book.authors]);
 type FillOptions<T> = {
+ savedCards?: T[];
  onProgress?: (books: T[]) => void;
  isEligible?: (book: T) => boolean;
  isCurrent?: () => boolean;
@@ -50,7 +51,7 @@ export async function prepareDiscovery<T extends Card>(kind: string, books: T[],
  const target = kind === 'trending' ? 50 : 20;
  const lookupBudget = kind === 'trending' ? 100 : 40;
  const current = () => options.isCurrent?.() ?? true;
- const saved = await readValidatedDiscovery<T>(kind);
+ const saved = options.savedCards ?? await readValidatedDiscovery<T>(kind);
  if (!current()) return [];
  const savedByIdentity = new Map(saved.map(book => [identity(book), book]));
  const pool = books.slice(0, 150).map(book => {

@@ -57,6 +57,7 @@ import { resolveSearchSeriesSelection } from '../../lib/series-book-selection';
 import {
   getNovoriSearchBookCover,
   getNovoriSearchBookIsbn,
+  peekNovoriBookSearch,
   searchNovoriBooks,
   BOOK_SEARCH_PAGE_SIZE,
   mergeBookSearchPages,
@@ -2285,15 +2286,17 @@ export default function DiscoverScreen() {
               setLibraryReady(true);
               return;
             }
-            const saved = await readDiscoverLibrarySnapshot(userId);
-            if (!active) return;
-            if (saved) {
-              discoverSessionCache = { ...discoverSessionCache, libraryBooks: saved };
-              setLibraryBooks(saved);
-              setLibraryReady(true);
-            }
-            const { data: rows, error: libraryError } = await supabase.from('user_books')
-              .select('google_book_id,title,authors,isbn,owned,status').eq('user_id', userId);
+            const [, remote] = await Promise.allSettled([
+              readDiscoverLibrarySnapshot(userId).then(saved => {
+                if (!active || !saved) return;
+                discoverSessionCache = { ...discoverSessionCache, libraryBooks: saved };
+                setLibraryBooks(saved);
+                setLibraryReady(true);
+              }),
+              supabase.from('user_books').select('google_book_id,title,authors,isbn,owned,status').eq('user_id', userId),
+            ]);
+            if (remote.status === 'rejected') throw remote.reason;
+            const { data: rows, error: libraryError } = remote.value;
             if (libraryError) throw libraryError;
             if (!active) return;
             if (version !== getLibraryMutationVersion()) {
@@ -2441,6 +2444,11 @@ export default function DiscoverScreen() {
 
     const requestId =
       ++latestRequestRef.current;
+    const cached = peekNovoriBookSearch(trimmedQuery);
+    if (cached !== undefined) {
+      void performSearch(trimmedQuery, requestId, cached);
+      return;
+    }
 
     debounceTimerRef.current =
       setTimeout(() => {
@@ -2531,27 +2539,28 @@ export default function DiscoverScreen() {
   ) {
     const requestId = ++trendingFeedRequest.current;
     const isCurrent = () => requestId === trendingFeedRequest.current;
-    try {
-      if (!silent && isCurrent()) {
-        setTrendingLoading(true);
-        setTrendingError('');
-        const saved = await readValidatedDiscovery<TrendingBook>('trending');
-        if (isCurrent() && saved.length) { setTrendingBooks(saved); setTrendingLoading(false); }
+    if (!silent) {
+      setTrendingLoading(true);
+      setTrendingError('');
+    }
+    const savedCards = readValidatedDiscovery<TrendingBook>('trending').then(saved => {
+      if (!silent && isCurrent() && saved.length) {
+        setTrendingBooks(saved);
+        setTrendingLoading(false);
       }
-
-      const {
-        data,
-        error: functionError,
-      } = await supabase.functions.invoke(
-        'hardcover-trending',
-        {
+      return saved;
+    });
+    try {
+      const [{ data, error: functionError }, saved] = await Promise.all([
+        supabase.functions.invoke('hardcover-trending', {
           body: {
             days: 90,
             poolSize: 100,
             forceRefresh,
           },
-        }
-      );
+        }),
+        savedCards,
+      ]);
 
       if (functionError) {
         throw functionError;
@@ -2567,6 +2576,7 @@ export default function DiscoverScreen() {
       }
 
       const nextTrendingBooks = await prepareDiscovery('trending', response?.books ?? [], {
+        savedCards: saved,
         sourceSavedAt: Date.parse(response?.cache?.refreshedAt ?? ''),
         isCurrent,
         isEligible: book => !isDiscoverBookInLibrary(book, discoverSessionCache.libraryBooks),
@@ -2599,11 +2609,8 @@ export default function DiscoverScreen() {
       );
 
       if (!silent) {
-        const saved = await readValidatedDiscovery<TrendingBook>('trending');
-        if (isCurrent() && saved.length) setTrendingBooks(saved);
-        setTrendingError(
-          'Trending books are unavailable right now.'
-        );
+        await savedCards;
+        if (isCurrent()) setTrendingError('Trending books are unavailable right now.');
       }
     } finally {
       if (!silent && isCurrent()) {
@@ -2619,27 +2626,28 @@ export default function DiscoverScreen() {
   ) {
     const requestId = ++recentFeedRequest.current;
     const isCurrent = () => requestId === recentFeedRequest.current;
-    try {
-      if (!silent && isCurrent()) {
-        setRecentReleasesLoading(true);
-        setRecentReleasesError('');
-        const saved = await readValidatedDiscovery<TrendingBook>('recent');
-        if (isCurrent() && saved.length) { setRecentReleasePool(saved); setRecentReleasesLoading(false); }
+    if (!silent) {
+      setRecentReleasesLoading(true);
+      setRecentReleasesError('');
+    }
+    const savedCards = readValidatedDiscovery<TrendingBook>('recent').then(saved => {
+      if (!silent && isCurrent() && saved.length) {
+        setRecentReleasePool(saved);
+        setRecentReleasesLoading(false);
       }
-
-      const {
-        data,
-        error: functionError,
-      } = await supabase.functions.invoke(
-        'hardcover-recent-releases',
-        {
+      return saved;
+    });
+    try {
+      const [{ data, error: functionError }, saved] = await Promise.all([
+        supabase.functions.invoke('hardcover-recent-releases', {
           body: {
             months: 18,
             poolSize: 150,
             forceRefresh,
           },
-        }
-      );
+        }),
+        savedCards,
+      ]);
 
       if (functionError) {
         throw functionError;
@@ -2657,6 +2665,7 @@ export default function DiscoverScreen() {
       if (waitForTrending) await waitForTrending;
       if (!isCurrent()) return;
       const nextRecentReleases = await prepareDiscovery('recent', response?.books ?? [], {
+        savedCards: saved,
         sourceSavedAt: Date.parse(response?.cache?.refreshedAt ?? ''),
         isCurrent,
         isEligible: book => !isDiscoverBookInLibrary(book, discoverSessionCache.libraryBooks) && !diversifyByAuthor(discoverSessionCache.trendingBooks.filter(row => !isDiscoverBookInLibrary(row, discoverSessionCache.libraryBooks)).sort((a,b) => a.rank-b.rank), 20).some(row => row.id === book.id),
@@ -2689,11 +2698,8 @@ export default function DiscoverScreen() {
       );
 
       if (!silent) {
-        const saved = await readValidatedDiscovery<TrendingBook>('recent');
-        if (isCurrent() && saved.length) setRecentReleasePool(saved);
-        setRecentReleasesError(
-          'Recent releases are unavailable right now.'
-        );
+        await savedCards;
+        if (isCurrent()) setRecentReleasesError('Recent releases are unavailable right now.');
       }
     } finally {
       if (!silent && isCurrent()) {
@@ -2875,10 +2881,11 @@ export default function DiscoverScreen() {
 
   async function performSearch(
     searchTerm: string,
-    requestId: number
+    requestId: number,
+    cached?: GoogleBookItem[]
   ) {
     try {
-      setLoading(true);
+      setLoading(cached === undefined);
       setError('');
       initialBookSearchPending.current = requestId;
       activeBookSearch.current = searchTerm;
@@ -2886,7 +2893,7 @@ export default function DiscoverScreen() {
       setVisibleBookCount(10);
 
       const rankedResults =
-        await searchNovoriBooks(
+        cached ?? await searchNovoriBooks(
           searchTerm, 0, {
             onProgress: results => {
               if (requestId !== latestRequestRef.current) return;
@@ -3588,58 +3595,19 @@ export default function DiscoverScreen() {
   const visibleSubgenres =
     activeBroadGenreNode?.children ?? [];
 
-  // Keep the overall Trending row strict, but allow genre and
-  // Preserve provider rank, then choose one title per author from the full
-  // prepared pool so lower-ranked eligible books can fill twenty slots.
-  const globallyRankedTrendingBooks =
-    trendingBooks
-      .filter(
-        (book) =>
-          !isDiscoverBookInLibrary(
-            book,
-            libraryBooks
-          )
-      )
-      .sort(
-        (a, b) =>
-          a.rank - b.rank
-      );
+  // Keep feed filtering off the search input's render path.
+  const globallyRankedTrendingBooks = useMemo(() =>
+    trendingBooks.filter(book => !isDiscoverBookInLibrary(book, libraryBooks))
+      .sort((a, b) => a.rank - b.rank), [trendingBooks, libraryBooks]);
+  const coreTrendingPool = useMemo(() => diversifyByAuthor(globallyRankedTrendingBooks, 20), [globallyRankedTrendingBooks]);
+  const visibleTrendingBooks = useMemo(() => activeTrendingGenreNode
+    ? diversifyByAuthor(globallyRankedTrendingBooks.filter(book => bookMatchesGenreNode(book, activeTrendingGenreNode)), 20)
+    : coreTrendingPool, [activeTrendingGenreNode, coreTrendingPool, globallyRankedTrendingBooks]);
 
-  const coreTrendingPool =
-    diversifyByAuthor(globallyRankedTrendingBooks, 20);
-
-  const trendingCandidatePool =
-    activeTrendingGenreNode
-      ? globallyRankedTrendingBooks
-      : coreTrendingPool;
-
-  const genreTrendingBooks =
-    trendingCandidatePool.filter(
-      (book) =>
-        bookMatchesGenreNode(
-          book,
-          activeTrendingGenreNode
-        )
-    );
-
-  const visibleTrendingBooks =
-    diversifyByAuthor(
-      genreTrendingBooks,
-      20
-    );
-
-  // Recent Releases comes from its own release-date query and does
-  // not depend on the genre/subgenre currently selected in Trending.
-  // Exclude the twenty global Trending picks so rows do not repeat covers.
-  const fixedTrendingIds =
-    new Set(
-      coreTrendingPool.map(
-        (book) => book.id
-      )
-    );
-
-  const recentReleaseCandidates =
-    [...recentReleasePool]
+  // Recent Releases excludes the global Trending picks regardless of genre.
+  const fixedTrendingIds = useMemo(() => new Set(coreTrendingPool.map(book => book.id)), [coreTrendingPool]);
+  const recentReleaseCandidates = useMemo(() =>
+    recentReleasePool
       .filter(
         (book) =>
           !!book.authors?.[0] &&
@@ -3679,7 +3647,7 @@ export default function DiscoverScreen() {
         }
 
         return a.rank - b.rank;
-      });
+      }), [recentReleasePool, fixedTrendingIds, libraryBooks]);
 
   const recentReleaseBooks:
     TrendingBook[] = [];

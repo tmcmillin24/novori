@@ -32,3 +32,59 @@ test('explicit Discover reset cancels pending search and restores the existing f
  expect(h.query).toBe('');expect(h.books).toEqual([]);expect(h.latestRequestRef.current).toBe(2);
  expect(h.trendingBooks).toEqual([{id:'trending'}]);expect(h.recentReleases).toEqual([{id:'recent'}]);
 });
+
+test('a completed Discover search skips the typing delay and a duplicate read', async () => {
+ const h = context();
+ const cached = [{id:'cached-book'}];
+ Object.assign(h, {
+  query:'cached query', discoverMode:'books', debounceTimerRef:{current:null},
+  AUTO_BOOK_SEARCH_MIN_LENGTH:4, BOOK_SEARCH_DELAY_MS:700, peekNovoriBookSearch:jest.fn(() => cached),
+  useEffect:effect => effect(), setTimeout:jest.fn(), searchNovoriBooks:jest.fn(),
+ });
+ const start = source.indexOf('  useEffect(() => {\\n    if (\\n      debounceTimerRef.current');
+ const end = source.indexOf('  useEffect(() => {', start + 1);
+ const runStart = source.indexOf('  async function performSearch(');
+ const runEnd = source.indexOf('  async function loadMoreBooks()', runStart);
+ vm.runInNewContext(ts.transpileModule(source.slice(runStart, runEnd) + source.slice(start, end), {
+  compilerOptions:{module:ts.ModuleKind.CommonJS},
+ }).outputText, h);
+ expect(h.books).toEqual(cached);
+ expect(h.activeBookSearch.current).toBe('cached query');
+ expect(h.initialBookSearchPending.current).toBeNull();
+ expect(h.loading).toBe(false);
+ expect(h.setTimeout).not.toHaveBeenCalled();
+ expect(h.searchNovoriBooks).not.toHaveBeenCalled();
+});
+
+test.each([
+ ['trending', 'loadTrendingBooks', 'loadRecentReleases', 'setTrendingBooks', 'setTrendingLoading', 'setTrendingError'],
+ ['recent', 'loadRecentReleases', 'refreshDiscoverData', 'setRecentReleasePool', 'setRecentReleasesLoading', 'setRecentReleasesError'],
+])('%s starts its refresh while the saved feed is still being read', async (kind, load, next, setCards, setBusy, setError) => {
+ let restore, respond;
+ const disk = new Promise(resolve => { restore = resolve; });
+ const response = new Promise(resolve => { respond = resolve; });
+ const invoke = jest.fn(() => response);
+ const saved = [{id:1}], fresh = [{id:2}];
+ const h = {
+   exports:{}, console, trendingFeedRequest:{current:0}, recentFeedRequest:{current:0},
+   discoverSessionCache:{}, supabase:{functions:{invoke}}, readValidatedDiscovery:jest.fn(() => disk),
+   prepareDiscovery:jest.fn(async (_kind, books) => books),
+   [setCards]:jest.fn(), [setBusy]:jest.fn(), [setError]:jest.fn(),
+ };
+ const start = source.indexOf('  async function ' + load + '(');
+ const end = source.indexOf('  async function ' + next + '(', start + 1);
+ vm.runInNewContext(ts.transpileModule(source.slice(start, end) + '\\nexports.load = ' + load + ';', {
+  compilerOptions:{module:ts.ModuleKind.CommonJS},
+ }).outputText, h);
+ const refresh = h.exports.load();
+ expect(invoke).toHaveBeenCalledTimes(1);
+ expect(h[setCards]).not.toHaveBeenCalled();
+ restore(saved);
+ await Promise.resolve();
+ expect(h[setCards]).toHaveBeenCalledWith(saved);
+ respond({data:{books:fresh}});
+ await refresh;
+ expect(h.prepareDiscovery).toHaveBeenCalledWith(kind, fresh, expect.objectContaining({savedCards:saved}));
+ expect(h.readValidatedDiscovery).toHaveBeenCalledTimes(1);
+ expect(h[setCards]).toHaveBeenLastCalledWith(fresh);
+});

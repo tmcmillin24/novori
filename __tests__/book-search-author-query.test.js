@@ -12,7 +12,7 @@ function load(items,responses={},popularity={},catalogEditions={},coverReply){
  if(name.includes('book-language'))return require('../supabase/functions/_shared/book-language');
  if(name.includes('book-edition-metadata'))return require('../supabase/functions/_shared/book-edition-metadata');
  if(name.includes('canonical-book-covers'))return{getCanonicalBookCoverRevision:()=>0,getCanonicalBookCover:()=>null,publishCatalogCovers:()=>{},resolveCanonicalBookCover:async()=>null};
- if(name==='./supabase')return{supabase:{functions:{invoke:async(name,{body})=>{if(name==='hardcover-search-popularity'){exports.popularityCalls.push(body);if(popularity instanceof Error)throw popularity;return{data:{popularity:typeof popularity==='function'?await popularity(body):popularity,catalogEditions}};}exports.coverCalls.push(body.volumeIds);return coverReply ?? {data:{ok:true,data:{covers:{}}}};}}}};
+ if(name==='./supabase')return{supabase:{functions:{invoke:async(name,{body})=>{if(name==='hardcover-search-popularity'){exports.popularityCalls.push(body);if(popularity instanceof Error)throw popularity;return{data:{popularity:typeof popularity==='function'?await popularity(body):popularity,catalogEditions}};}exports.coverCalls.push(body.volumeIds);return (typeof coverReply === 'function' ? await coverReply(body) : coverReply) ?? {data:{ok:true,data:{covers:{}}}};}}}};
  if(name==='./google-books')return{fetchGoogleBooksJson:async url=>{const params=new URL(url).searchParams;const query=params.get('q');calls.push(query);const response=responses[query+':'+params.get('startIndex')]??responses[query]??items;if(response instanceof Error)throw response;return{ok:true,status:200,data:JSON.parse(JSON.stringify(Array.isArray(response)?{items:response}:response))}}};
  if(name==='./book-covers')return{getBookCoverPlan:({imageLinks,existingCoverUrl})=>({primaryUrl:existingCoverUrl??imageLinks?.medium??imageLinks?.thumbnail??null})};
  throw Error(name);
@@ -598,4 +598,37 @@ test('ratings failure releases an ordinary preview without requesting another se
  expect(await opened).toEqual(result);
  expect(result.novoriSearch).toBeUndefined();
  expect(api.popularityCalls).toHaveLength(1);
+});
+
+test('an early tap can open its verified result while another edition waits for artwork', async () => {
+ const author = 'Brandon Sanderson';
+ const title = 'The Well of Ascension';
+ const ready = book('ready', author, 'A World of Light');
+ const alias = book('printing', author, title + ': Book Two of Mistborn');
+ const verified = book('series-edition', author, title);
+ verified.volumeInfo.industryIdentifiers = [{type:'ISBN_13', identifier:'9781250868299'}];
+ let finishCovers;
+ const delayedCover = new Promise(resolve => { finishCovers = resolve; });
+ const emptyCover = {data:{ok:true,data:{covers:{}}}};
+ const api = load([ready, alias], {}, {
+   printing: {hardcoverBookId:204, usersCount:8300, work:{
+     title, isbns:['9781250868299'], series:{id:51,name:'The Original Trilogy',position:2}, resolvedSeriesEdition:true,
+   }},
+ }, {printing:verified}, ({volumeIds}) => volumeIds.includes('series-edition') ? delayedCover : emptyCover);
+ let readyBook, alternateBook, alternateSelection;
+ const search = api.searchNovoriBooks(author, 0, {onProgress: rows => {
+   void api.resolvePendingSearchBook(rows.find(row => row.id === 'ready')).then(book => { readyBook = book; });
+   alternateSelection = api.resolvePendingSearchBook(rows.find(row => row.id === 'printing')).then(book => { alternateBook = book; });
+ }});
+ try {
+   for (let tick = 0; tick < 80 && !readyBook; tick++) await Promise.resolve();
+   expect(api.coverCalls).toEqual([['ready'], ['series-edition']]);
+   expect(readyBook?.id).toBe('ready');
+   expect(alternateBook).toBeUndefined();
+ } finally {
+   finishCovers(emptyCover);
+   await search;
+ }
+ await alternateSelection;
+ expect(alternateBook?.id).toBe('series-edition');
 });
