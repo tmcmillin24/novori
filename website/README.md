@@ -1,6 +1,6 @@
 # Novori public website
 
-Static landing page, support page, and app-opening pages for shared books, posts,
+Landing page, support page, and app-opening pages for shared books, posts,
 stacks, reader profiles, clubs, and club events. No API credentials, analytics, database access, or external book API
 requests are used. Shared pages do not expose post content or private stack data.
 Images use Novori's existing local branding asset.
@@ -34,8 +34,12 @@ using the app's existing `novori://` scheme. A visitor needs Novori installed.
 No App Store or TestFlight URL is invented. The browser pages do not fetch book
 metadata or covers; item access and visibility are resolved by the existing app.
 
-This is the browser fallback foundation, not automatic iOS Universal Links or
-Android App Links. Those require verified Apple team/signing identifiers and
+The shared-item page includes Safari Smart App Banner metadata pointing to
+the matching Novori app route. Cloudflare Pages Functions add the metadata on
+the six shared-item routes. The visible Open in Novori button is the fallback
+for browsers or devices where the native banner is unavailable.
+
+Automatic iOS Universal Links and Android App Links require verified Apple team/signing identifiers and
 Android signing fingerprints, association files, and native app configuration.
 Public legal pages and matching in-app readers are generated from `website/legal-documents.json`. See `docs/STORE_SUBMISSION_READINESS.md` before submitting a release.
 
@@ -50,11 +54,9 @@ capability, and a new installed native build; JavaScript reloads cannot add it.
 
 After Novori's listing is public, set `NOVORI_IOS_APP_STORE_URL` to its real
 `https://apps.apple.com/.../id...` URL and redeploy. Shared pages on iOS then
-offer the download link and redirect visible browser visitors there after 2.5
-seconds; tapping Open in Novori or leaving the page cancels that redirect.
-Before release the existing browser page remains available, with no fake store
-link. This cannot reliably detect installation from JavaScript; iOS Universal
-Links handle installed-app routing. Browser/user choices can still keep a link
+offer a separate download link alongside the Open in Novori button.
+Safari controls Smart App Banner visibility and uses the App Store listing
+to populate its presentation. iOS Universal Links handle direct installed-app routing. Browser/user choices can still keep a link
 on the web. Android verified App Links and Play Store fallback need their own
 signing identity and listing setup.
 

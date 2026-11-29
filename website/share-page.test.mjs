@@ -27,25 +27,20 @@ test('before store publication the exact item opens in app and no store redirect
   assert.equal(p.timers.size, 0);
   assert.equal(p.elements.get('download-app').hidden, true);
 });
-test('published listing redirects only an iOS browser remaining on a valid shared page', () => {
+test('a configured store link is available on iOS without redirecting the shared page', () => {
   const p = page({ store });
-  p.timers.get(1)();
-  assert.deepEqual(p.redirects, [store]);
   assert.equal(p.elements.get('download-app').href, store);
-  assert.equal(page({ store, userAgent: 'Android' }).timers.size, 0);
-  assert.equal(page({ store, path: '/book/' }).timers.size, 0);
+  assert.equal(p.elements.get('download-app').hidden, false);
+  assert.equal(p.timers.size, 0);
+  assert.deepEqual(p.redirects, []);
+  assert.equal(page({ store, userAgent: 'Android' }).elements.get('download-app').hidden, true);
+  assert.equal(page({ store, path: '/book/' }).elements.get('download-app').hidden, true);
 });
-test('opening the app or leaving the page cancels store fallback', () => {
+test('the open button still shows help if the browser cannot hand off to the app', () => {
   const p = page({ store });
   p.elements.get('open-item').click();
+  assert.equal(p.elements.get('share-help').hidden, false);
   assert.equal(p.timers.size, 0);
-  const q = page({ store });
-  q.document.visibilityState = 'hidden';
-  q.listeners.visibilitychange();
-  assert.equal(q.timers.size, 0);
-  const r = page({ store });
-  r.listeners.pagehide();
-  assert.equal(r.timers.size, 0);
 });
 
 test('profile, club, and event landing pages expose only their exact app destination', () => {

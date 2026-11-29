@@ -15,23 +15,11 @@ if (item) {
   button.textContent = `Open ${item.label} in Novori`;
   button.hidden = false;
   const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-  let storeTimer;
   if (isIOS && downloadConfig.ios) {
     download.href = downloadConfig.ios;
     download.hidden = false;
-    // Universal Links open an associated installed app before this page loads.
-    // Visitors remaining on the browser fallback can go to the live listing.
-    const openStore = () => {
-      if (document.visibilityState === 'visible') window.location.replace(downloadConfig.ios);
-    };
-    storeTimer = window.setTimeout(openStore, 2500);
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') window.clearTimeout(storeTimer);
-    });
-    window.addEventListener('pagehide', () => window.clearTimeout(storeTimer), { once: true });
   }
   button.addEventListener('click', () => {
-    window.clearTimeout(storeTimer);
     help.hidden = false;
   });
 } else {

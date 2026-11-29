@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "include": ["/book/*", "/post/*", "/stack/*", "/reader/*", "/club/*", "/club-event/*"],
+  "exclude": []
+}
