@@ -94,8 +94,9 @@ async function app({
         ],
         total: 1,
       };
-    else if (p.action === "book_reports") data = { rows: [{ work_id: id, title: 'House of Sky and Breath', authors: ['Sarah J. Maas'], book_id:'nv_9781408884430', report_count: 3, pending_count: 3, wrong_cover_count: 1, blurry_cover_count: 2, missing_cover_count:0, status:'pending', revision:'book-revision', updated_at:'2026-10-16T00:00:00Z', reported_cover_url:'https://images.example/book.jpg' }], total:1 };
-    else if (['book_cover_options','find_book_covers'].includes(p.action)) data={work_id:id,revision:'cover-revision',selection:{url:'https://images.isbndb.com/old.jpg',locked:false},editions:[{metadata:{volumeInfo:{title:'House of Sky and Breath',authors:['Sarah J. Maas']}}}],options:[{url:'https://images.isbndb.com/new.jpg',title:'House of Sky and Breath',provider:'isbndb',isbn:'9781526625472'}],history:[],warnings:[],reports:[{cover_url:'https://images.isbndb.com/reported.jpg',reason:'blurry_cover',updated_at:'2026-11-01T12:00:00Z'}]};
+    else if (p.action === "book_reports") data = { rows: [{ work_id: id, title: 'House of Sky and Breath', authors: ['Sarah J. Maas'], book_id:'nv_9781408884430', report_count: 3, pending_count: 3, wrong_cover_count: 1, blurry_cover_count: 2, missing_cover_count:0, status:'pending', revision:'book-revision', updated_at:'2026-10-16T00:00:00Z', reported_cover_url:'https://images.isbndb.com/reported.jpg', selection:{url:'https://images.isbndb.com/old.jpg'} }], total:1 };
+    else if (['book_cover_options','find_book_covers'].includes(p.action)) data={work_id:id,revision:'cover-revision',selection:{url:'https://images.isbndb.com/old.jpg',locked:false},editions:[{metadata:{volumeInfo:{title:'House of Sky and Breath',authors:['Sarah J. Maas']}}}],options:[{url:'https://images.isbndb.com/new.jpg',title:'House of Sky and Breath',provider:'isbndb',isbn:'9781526625472'}],history:[],warnings:[],reports_total:2,reports:[{id,cover_url:'https://images.isbndb.com/reported.jpg',reason:'blurry_cover',updated_at:'2026-11-01T12:00:00Z',reporter:{id,username:'first_reader',display_name:'First Reader'}},{id:reportId,cover_url:null,reason:'missing_cover',reporter:{id:reportId,username:'second_reader'}}]};
+    else if (p.action === "reader_detail") data={reader:{id:p.id,username:'first_reader'},account:{},jobs:[],history:[]};
     else if (p.action === "report_detail")
       data = {
         report: {
@@ -326,13 +327,16 @@ test('support can inspect flags but cannot approve or reject them',async()=>{
  const {w,dom}=await app({role:'support'});await until(()=>w.document.querySelector('nav'));click(w,'Flagged submissions');await until(()=>w.document.querySelector('.list button'));w.document.querySelector('.list button').click();await until(()=>w.document.querySelector('dialog pre'));assert.doesNotMatch(w.document.querySelector('dialog').textContent,/Approve resubmission/);dom.window.close();
 });
 
-test('book artwork queue displays one grouped book and records an explicit resolution',async()=>{
+test('artwork queue shows both covers and opens review with resolution controls',async()=>{
  const {w,dom,calls}=await app();await until(()=>w.document.querySelector('nav'));
- click(w,'Book artwork');await until(()=>w.document.querySelector('.list button'));
- assert.equal(w.document.querySelectorAll('.list button').length,1);
- assert.ok(w.document.querySelector('.list').textContent.includes('House of Sky and Breath · 3 reports'));
- w.document.querySelector('.list button').click();
- assert.ok(w.document.body.textContent.includes('1 wrong artwork · 2 blurry · 0 missing'));
+ click(w,'Book artwork');await until(()=>w.document.querySelector('.artwork-queue-row'));
+ const row=w.document.querySelector('.artwork-queue-row');
+ assert.equal(w.document.querySelectorAll('.artwork-queue-row').length,1);
+ assert.match(row.textContent,/House of Sky and Breath/);
+ assert.match(row.textContent,/1 wrong · 2 blurry/);
+ assert.deepEqual([...row.querySelectorAll('img')].map(img=>img.src),['https://images.isbndb.com/reported.jpg','https://images.isbndb.com/old.jpg']);
+ click(w,'Review');
+ await until(()=>w.document.querySelector('.cover-comparison'));
  click(w,'Mark resolved');
  const reason=w.document.querySelector('dialog textarea');reason.value='Verified replacement artwork';
  reason.form.dispatchEvent(new w.Event('submit',{cancelable:true}));
@@ -341,20 +345,41 @@ test('book artwork queue displays one grouped book and records an explicit resol
  assert.equal(call.target_id,id);assert.equal(call.expected_updated_at,'book-revision');assert.equal(call.payload.decision,'resolved');
  dom.window.close();
 });
-test('support can inspect grouped book reports without resolving them',async()=>{
- const {w,dom}=await app({role:'support'});await until(()=>w.document.querySelector('nav'));
- click(w,'Book artwork');await until(()=>w.document.querySelector('.list button'));
- w.document.querySelector('.list button').click();
- assert.equal([...w.document.querySelectorAll('button')].some(b=>b.textContent==='Mark resolved'),false);
+test('clicking the reporter count opens individual profiles and compares each submitted image',async()=>{
+ const {w,dom,calls}=await app();await until(()=>w.document.querySelector('nav'));
+ click(w,'Book artwork');await until(()=>w.document.querySelector('.artwork-queue-row'));
+ click(w,'3 reporters');await until(()=>w.document.querySelector('.reporter-list'));
+ const list=w.document.querySelector('.reporter-list');assert.equal(list.open,true);
+ assert.match(list.textContent,/First Reader · @first_reader/);
+ assert.match(list.textContent,/@second_reader/);
+ [...list.querySelectorAll('button')].filter(b=>b.textContent==='Compare report')[1].click();
+ const reported=w.document.querySelector('.cover-comparison-card');
+ assert.equal(reported.querySelector('img'),null);
+ assert.match(reported.textContent,/No image submitted/);
+ assert.match(reported.textContent,/Missing cover · @second_reader/);
+ click(w,'First Reader · @first_reader');await until(()=>calls.some(call=>call.action==='reader_detail'));
+ await until(()=>w.document.body.textContent.includes('Account support'));
+ click(w,'← Book review');await until(()=>w.document.querySelector('.reporter-list'));
+ assert.equal(w.document.querySelector('.reporter-list').open,true);
+ dom.window.close();
+});
+test('support sees the artwork comparison without reporter identities or edits',async()=>{
+ const {w,dom,calls}=await app({role:'support'});await until(()=>w.document.querySelector('nav'));
+ click(w,'Book artwork');await until(()=>w.document.querySelector('.artwork-queue-row'));
+ assert.equal(w.document.querySelectorAll('.artwork-queue-row img').length,2);
+ for(const label of ['Mark resolved','Review','3 reporters','Find a book']) {
+  assert.equal([...w.document.querySelectorAll('button')].some(b=>b.textContent===label),false);
+ }
+ assert.equal(calls.some(call=>call.action==='book_artwork_reporters'||call.action==='book_cover_options'),false);
  dom.window.close();
 });
 
 test('book report picker previews options and requires confirmation before replacing artwork',async()=>{
  const {w,dom,calls}=await app();await until(()=>w.document.querySelector('nav'));
- click(w,'Book artwork');await until(()=>w.document.querySelector('.list button'));w.document.querySelector('.list button').click();
- click(w,'Choose replacement cover');await until(()=>w.document.querySelector('.cover-option'));
+ click(w,'Book artwork');await until(()=>w.document.querySelector('.artwork-queue-row'));
+ click(w,'Review');await until(()=>w.document.querySelector('.cover-option'));
  assert.equal(calls.some(call=>call.action==='find_book_covers'),false);
- const comparison=w.document.querySelector('.cover-comparison');assert.match(comparison.textContent,/Cover the reader reported/);assert.match(comparison.textContent,/These images differ/);
+ const comparison=w.document.querySelector('.cover-comparison');assert.match(comparison.textContent,/Reported cover/);assert.match(comparison.textContent,/Current catalog cover/);
  assert.equal(comparison.querySelector('img').src,'https://images.isbndb.com/reported.jpg');
  assert.equal(comparison.querySelectorAll('img')[1].src,'https://images.isbndb.com/old.jpg');
  const image=w.document.querySelector('.cover-option img'),use=w.document.querySelector('.cover-option button');
@@ -367,18 +392,18 @@ test('book report picker previews options and requires confirmation before repla
  dom.window.close();
 });
 test('manual preview rejects unsafe URLs without a write or provider lookup',async()=>{
- const {w,dom,calls}=await app();await until(()=>w.document.querySelector('nav'));click(w,'Book artwork');await until(()=>w.document.querySelector('.list button'));w.document.querySelector('.list button').click();
- click(w,'Choose replacement cover');await until(()=>w.document.querySelector('.cover-option'));
+ const {w,dom,calls}=await app();await until(()=>w.document.querySelector('nav'));click(w,'Book artwork');await until(()=>w.document.querySelector('.artwork-queue-row'));
+ click(w,'Review');await until(()=>w.document.querySelector('.cover-option'));
  const input=w.document.querySelector('input[type=url]');input.value='https://evil.test/a';input.form.dispatchEvent(new w.Event('submit',{cancelable:true}));
  assert.match(input.form.textContent,/stable HTTPS/);assert.equal(calls.some(call=>['set_book_cover','find_book_covers'].includes(call.action)),false);
  dom.window.close();
 });
 
 test('catalog comparison image can be explicitly pinned without a typed reason',async()=>{
- const {w,dom,calls}=await app();await until(()=>w.document.querySelector('nav'));click(w,'Book artwork');await until(()=>w.document.querySelector('.list button'));w.document.querySelector('.list button').click();
- click(w,'Choose replacement cover');await until(()=>w.document.querySelectorAll('.cover-comparison-card').length===2);
+ const {w,dom,calls}=await app();await until(()=>w.document.querySelector('nav'));click(w,'Book artwork');await until(()=>w.document.querySelector('.artwork-queue-row'));
+ click(w,'Review');await until(()=>w.document.querySelectorAll('.cover-comparison-card').length===2);
  const card=w.document.querySelectorAll('.cover-comparison-card')[1];
- const use=card.querySelector('button');assert.equal(use.textContent,'Use this cover');assert.equal(use.disabled,true);
+ const use=card.querySelector('button');assert.equal(use.textContent,'Keep this cover');assert.equal(use.disabled,true);
  card.querySelector('img').dispatchEvent(new w.Event('load'));assert.equal(use.disabled,false);use.click();
  assert.equal(w.document.querySelector('dialog textarea'),null);
  assert.equal(w.document.querySelector('dialog img').src,'https://images.isbndb.com/old.jpg');

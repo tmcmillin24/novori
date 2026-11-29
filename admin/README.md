@@ -6,6 +6,7 @@ Private community operations dashboard, separate from the public website and the
 
 - Report inbox: pending/reviewed/actioned/dismissed, context, decisions with reasons.
 - Moderation: remove posts; tombstone comments while preserving replies; warn, suspend for 1/7/30 days, ban, restore access.
+- Book artwork: compare reported and catalog covers in the queue, inspect individual reports and reporter profiles as owner or moderator, and review or replace artwork from the book editor.
 - Account support: profile, confirmation state, sign-in time, restriction and synchronization status. Private notes, passwords and tokens are excluded.
 - Club tools: edit details/rules, pause/resume posting. Membership remains available.
 - Announcements: draft, review, publish in-app system notifications, archive to stop outstanding delivery.
@@ -34,6 +35,10 @@ Project: `oanpmuiuuwljknwvyzev`. Existing report SQL 16/18 and account-deletion 
 7. Enable Cron, pg_net and Vault if needed; run `admin/setup-worker.sql`. The job processes queued account changes, announcements and email alerts every minute. Overview must show a recent successful heartbeat before launch.
 
 Do not run a blanket `supabase db push` against this existing project without checking migration history; the original numbered SQL was applied manually. The migration deliberately fails if its foundation is missing.
+
+## Admin redesign release
+
+Deploy the updated `novori-admin` Edge Function before releasing the redesigned admin site. The reporter and catalog previews use the existing artwork report, profile, and cover-selection tables. If the artwork report and cover picker migrations are already applied, no new migration or Expo build is required.
 
 ## Cloudflare Pages deployment
 
@@ -70,7 +75,7 @@ Tests execute the migration and moderation functions in PostgreSQL via PGlite an
 
 1. Visit the domain while signed out: only login is visible. A disposable non-admin account must be denied.
 2. Sign in as the approved owner, enroll an authenticator, verify, and load each dashboard section. An `aal1` token must not read reports.
-3. Submit a report using a disposable app account. Confirm its queue entry and report alert. Reporter identity is not exposed in the dashboard.
+3. Submit a content report using a disposable app account and verify the alert omits the reporter. File a book artwork report and verify the comparison and reporter list as an owner or moderator. Verify support can see the artwork queue without reporter identities.
 4. Warn a disposable account: verify its system notification and audit entry. Suspend it: confirm an already signed-in session cannot post and a new sign-in is blocked after Auth synchronization. Restore it and verify access returns.
 5. Remove a reported test comment: its text/author disappear while another reader's child reply remains. Removing a post also removes its comments; the confirmation explicitly says so.
 6. Pause a test club: posting fails, membership access remains. Resume and test posting again.

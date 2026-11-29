@@ -34,7 +34,7 @@ test('cached preview deduplicates images without writing to the catalog',()=>{
  const copy=structuredClone(s);assert.equal(coverOptions(s).length,1);assert.deepEqual(s,copy);
 });
 test('support cannot read picker, fetch providers, save or undo',async()=>{
- for(const action of ['book_cover_options','find_book_covers','set_book_cover','undo_book_cover'])await assert.rejects(dispatchAdmin({}, {member:{role:'support'},user:{id:id(2)}},{action}),/Moderator access/);
+ for(const action of ['book_cover_options','find_book_covers','set_book_cover','undo_book_cover','book_artwork_reporters'])await assert.rejects(dispatchAdmin({}, {member:{role:'support'},user:{id:id(2)}},{action}),/Moderator access/);
 });
 test('correction is locked, audited and idempotent; stale saves and invalid URLs fail; undo restores exact prior selection',async()=>{
  const before=await snapshot();
@@ -78,10 +78,24 @@ test('admin cover actions generate an audit reason without requiring typed text'
 });
 test('picker returns reported image separately from the stored catalog selection without provider calls',async()=>{
  const stored={editions:[{id:id(20),metadata:{volumeInfo:{title:'Book'}}}],candidates:[],selection:{url:'https://images.isbndb.com/current.jpg'}};
- const reports=[{cover_url:'https://images.isbndb.com/reported.jpg',reason:'blurry_cover'}];
- const chain={select:()=>chain,eq:(key,value)=>{assert.equal(key,'work_id');assert.equal(value,id(10));return chain;},order:()=>chain,limit:async()=>({data:reports})};
- const client={rpc:async()=>({data:stored}),from:table=>{assert.equal(table,'book_artwork_reports');return chain;}};
- const result=await dispatchAdmin(client,{member:{role:'owner'},user:{id:id(1)}},{action:'book_cover_options',work_id:id(10)},{findBookCovers:()=>assert.fail('No provider lookup on opening a report')});
- assert.equal(result.selection.url,stored.selection.url);assert.deepEqual(result.reports,reports);
+ const report={id:id(70),reporter_id:id(3),cover_url:'https://images.isbndb.com/reported.jpg',reason:'blurry_cover'};
+ const profile={id:id(3),username:'reader',display_name:'A Reader'};
+ const ranges=[];
+ const chain={
+  select:()=>chain,eq:(key,value)=>{assert.equal(key,'work_id');assert.equal(value,id(10));return chain;},
+  order:()=>chain,range:async(from,to)=>{ranges.push([from,to]);return {data:[report],count:51};},
+ };
+ const profiles={select:fields=>{assert.equal(fields,'id,username,display_name');return profiles;},in:async(key,values)=>{
+   assert.equal(key,'id');assert.deepEqual(values,[id(3)]);return {data:[profile]};
+ }};
+ const client={rpc:async()=>({data:stored}),from:table=>table==='profiles'?profiles:chain};
+ const owner={member:{role:'owner'},user:{id:id(1)}};
+ const result=await dispatchAdmin(client,owner,{action:'book_cover_options',work_id:id(10)},{findBookCovers:()=>assert.fail('No provider lookup on opening a report')});
+ const {reporter_id,...fields}=report;
+ assert.equal(result.selection.url,stored.selection.url);
+ assert.deepEqual(result.reports,[{...fields,reporter:profile}]);assert.equal(result.reports_total,51);
+ const more=await dispatchAdmin(client,owner,{action:'book_artwork_reporters',work_id:id(10),page:1});
+ assert.equal(more.total,51);assert.deepEqual(more.rows,result.reports);
+ assert.deepEqual(ranges,[[0,49],[50,99]]);
 });
 test('close cover test database',async()=>{await db.close();});

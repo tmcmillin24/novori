@@ -122,7 +122,7 @@ async function api(action, data = {}) {
 }
 function openDialog(title, description) {
   dialog.replaceChildren(el("h2", title), el("p", description));
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
   return dialog;
 }
 dialog.addEventListener("click", (e) => {
@@ -171,12 +171,8 @@ function login(message) {
   add(
     m,
     logo,
-    el("div", "PRIVATE WORKSPACE", "eyebrow"),
-    el("h1", "Novori Admin"),
-    el(
-      "p",
-      "Keep the community welcoming. Sign in with your approved Novori account.",
-    ),
+    el("h1", "Sign in to Novori"),
+    el("p", "Use your approved admin account."),
   );
   const form = el("form");
   const email = field(form, "Email", { type: "email" });
@@ -303,16 +299,20 @@ function renderShell() {
   add(brand, logo, add(el("div"), "Novori", el("small", "Admin workspace")));
   const nav = el("nav");
   nav.setAttribute("aria-label", "Admin sections");
-  for (const [key, label] of Object.entries(labels)) {
-    const b = button(label, async () => {
-      view = key;
-      status = "pending";
-      page = 0;
-      search = "";
-      await load();
-    });
-    b.dataset.view = key;
-    nav.append(b);
+  for (const [label, keys] of [
+    ["", ["overview"]],
+    ["Review", ["book_reports", "reports", "screenings"]],
+    ["Community", ["readers", "clubs", "announcements"]],
+    ["Operations", ["usage", "audit", "settings"]],
+  ]) {
+    const group = el("div", undefined, "nav-group");
+    if (label) group.append(el("div", label, "nav-label"));
+    for (const key of keys) {
+      const item = button(labels[key], () => navigate(key));
+      item.dataset.view = key;
+      group.append(item);
+    }
+    nav.append(group);
   }
   const account = el("div", undefined, "account");
   add(
@@ -320,7 +320,7 @@ function renderShell() {
     add(
       el("div"),
       el("strong", identity.email),
-      el("small", `${identity.role} · authenticator verified`),
+      el("small", pretty(identity.role)),
     ),
     button("Sign out", signOut, "link"),
   );
@@ -328,13 +328,19 @@ function renderShell() {
   add(layout, aside, el("main", undefined, "workspace"));
   root.append(layout);
 }
+function navigate(nextView) {
+  view = nextView;
+  status = "pending";
+  page = 0;
+  search = "";
+  return load();
+}
 function heading(main, subtitle) {
   const head = el("div", undefined, "heading");
   add(
     head,
     add(
       el("div"),
-      el("div", "NOVORI / ADMIN", "eyebrow"),
       el("h1", labels[view]),
       el("p", subtitle),
     ),
@@ -405,12 +411,12 @@ async function load() {
   heading(
     main,
     {
-      overview: "A clear view of your community.",
+      overview: "Review queues and background jobs.",
       reports: "Review the context, record the decision, and follow up.",
-      book_reports: "Cover issues grouped by book. Reviewing reports never changes artwork automatically.",
+      book_reports: "Compare reader reports with the current catalog cover.",
       screenings: "Review unpublished submissions flagged by safety checks.",
       readers: "Account support and community moderation.",
-      clubs: "Keep reading groups healthy.",
+      clubs: "Club details, membership, and posting controls.",
       announcements: "Draft and send community updates.",
       usage: "Recorded upstream requests and shared cache activity.",
       audit: "A record of every moderation decision.",
@@ -439,13 +445,16 @@ async function load() {
     main.append(button("Try again", load));
   }
 }
-function detail(title, subtitle) {
+function detail(title, subtitle, back = load, backLabel = labels[view]) {
   generation++;
   const main = document.querySelector("main.workspace");
+  const titleNode = el("h1", title);
+  titleNode.tabIndex = -1;
   main.replaceChildren(
-    button(`← Back to ${labels[view].toLowerCase()}`, load, "link"),
+    button(`← ${backLabel}`, back, "link back-link"),
+    add(el("header", undefined, "detail-heading"), titleNode, subtitle && el("p", subtitle)),
   );
-  add(main, el("br"), el("h1", title), el("p", subtitle));
+  titleNode.focus();
   return main;
 }
 function renderHistory(parent, rows) {
@@ -466,15 +475,63 @@ function restrictionText(r) {
       ? `Suspended until ${date(r.blocked_until)}`
       : "No active restriction";
 }
-async function showBookCovers(target) {
+const artworkReasons = { wrong_cover: 'Wrong cover', blurry_cover: 'Blurry cover', missing_cover: 'Missing cover' };
+const artworkReason = reason => artworkReasons[reason] ?? pretty(reason);
+const reporterName = reporter => reporter?.display_name
+  ? [reporter.display_name, reporter.username && `@${reporter.username}`].filter(Boolean).join(' · ')
+  : reporter?.username ? `@${reporter.username}` : 'Profile unavailable';
+
+function artworkImage(url, label, empty, className) {
+  const frame = el('div', undefined, className);
+  const safe = safeAdminCover(url);
+  if (!safe) return add(frame, el('small', url ? 'Image preview unavailable' : empty, 'artwork-placeholder'));
+  const image = el('img');
+  image.alt = label;
+  image.loading = 'lazy';
+  image.referrerPolicy = 'no-referrer';
+  image.addEventListener('error', () => {
+    image.hidden = true;
+    frame.append(el('small', 'Image unavailable', 'artwork-placeholder'));
+  }, { once: true });
+  image.src = safe;
+  return add(frame, image);
+}
+
+function artworkReviewActions(row) {
+  if (!writable() || !row?.pending_count) return null;
+  const actions = el('div', undefined, 'artwork-review-actions');
+  for (const [value, label] of [['resolved', 'Mark resolved'], ['dismissed', 'Dismiss reports']]) {
+    actions.append(button(label, () => decision('review_book_artwork', { type: 'book', id: row.work_id }, {
+      expected: row.revision, payload: { decision: value },
+      description: 'Update the status of all pending reports for this book. Cover changes are saved separately.',
+    })));
+  }
+  return actions;
+}
+
+async function showBookCovers(target, row, showReporters = false) {
   const requestGeneration=++generation;
   let snapshot=await api('book_cover_options',target);
   if(generation!==requestGeneration)return;
-  const title=snapshot.editions[0]?.metadata?.volumeInfo?.title??'Book artwork';
-  const panel=detail(title,'Compare the reported artwork, then choose the cover readers should see.');
-  panel.append(el('p','Your choice applies to this book across Novori. You can undo it here.','hint'));
-  const current=el('section',undefined,'cover-comparison');panel.append(current);
-  const gridTitle=el('h2','Choose a replacement');panel.append(gridTitle);
+  const metadata = snapshot.editions[0]?.metadata?.volumeInfo;
+  const title = row?.title || metadata?.title || 'Book artwork';
+  const panel = detail(title, (row?.authors ?? metadata?.authors ?? []).join(', '));
+  const toolbar = el('div', undefined, 'artwork-detail-actions');
+  const current = el('section', undefined, 'cover-comparison');
+  const reportList = el('details', undefined, 'cover-tools reporter-list');
+  reportList.open = showReporters;
+  const reportSummary = el('summary');
+  const reportBody = el('div');
+  reportList.append(reportSummary, reportBody);
+  const gridTitle = el('h2', 'Replacement covers', 'replacement-heading');
+  gridTitle.tabIndex = -1;
+  toolbar.append(button('Change cover', () => {
+    gridTitle.focus({ preventScroll: true });
+    gridTitle.scrollIntoView?.({ block: 'start' });
+  }, 'primary'));
+  const review = artworkReviewActions(row);
+  if (review) toolbar.append(review);
+  panel.append(toolbar, current, reportList, gridTitle);
   const warnings=el('div'),grid=el('div',undefined,'cover-grid');panel.append(warnings,grid);
   const tools=el('details',undefined,'cover-tools');tools.append(el('summary','More options: search providers or paste an image'));panel.append(tools);
   const searchForm=el('form',undefined,'cover-lookup');
@@ -485,7 +542,51 @@ async function showBookCovers(target) {
   const url=field(manual,'Or paste a replacement image URL',{type:'url',max:2048});
   const previewButton=el('button','Preview image');previewButton.type='submit';manual.append(previewButton);tools.append(manual);
   const history=el('details',undefined,'cover-tools');history.append(el('summary','Previous cover changes'));const historyBody=el('div');history.append(historyBody);panel.append(history);
-  const refresh=()=>showBookCovers({work_id:snapshot.work_id});
+  const refresh = () => showBookCovers({work_id:snapshot.work_id}, row, reportList.open);
+  let chosenReport = snapshot.reports?.[0];
+  let reportsPage = 0;
+  let reportRows = snapshot.reports ?? [];
+  let reportTotal = snapshot.reports_total ?? reportRows.length;
+
+  function renderReporters() {
+    reportList.hidden = reportTotal === 0;
+    reportSummary.textContent = `${reportTotal} ${reportTotal === 1 ? 'reporter' : 'reporters'}`;
+    reportBody.replaceChildren();
+    for (const report of reportRows) {
+      const entry = el('div', undefined, 'cover-reporter');
+      const inspect = button('Compare report', () => {
+        chosenReport = report;
+        renderComparison();
+        renderReporters();
+        current.querySelector('h2').focus();
+      });
+      inspect.setAttribute('aria-pressed', String(chosenReport?.id === report.id));
+      const person = el('div', undefined, 'reporter-identity');
+      person.append(report.reporter
+        ? button(reporterName(report.reporter), () => showReader(report.reporter.id, refresh, 'Book review'), 'link')
+        : el('strong', reporterName(null)));
+      person.append(el('small', `${artworkReason(report.reason)} · ${pretty(report.status || 'pending')} · ${date(report.created_at || report.updated_at)}`));
+      add(entry, artworkImage(report.cover_url, 'Reported cover', 'No image', 'artwork-thumb'),
+        person, inspect);
+      reportBody.append(entry);
+    }
+    if (reportTotal > 50) {
+      const changePage = async (next) => {
+        const reports = await api('book_artwork_reporters', { work_id: snapshot.work_id, page: next });
+        if (!reportList.isConnected) return;
+        reportsPage = next;
+        reportRows = reports.rows;
+        reportTotal = reports.total;
+        renderReporters();
+        reportSummary.focus();
+      };
+      const previous = button('Previous reporters', () => changePage(reportsPage - 1));
+      const next = button('Next reporters', () => changePage(reportsPage + 1));
+      previous.disabled = reportsPage === 0;
+      next.disabled = (reportsPage + 1) * 50 >= reportTotal;
+      reportBody.append(add(el('div', undefined, 'artwork-review-actions'), previous, next));
+    }
+  }
   function card(option,parent=grid) {
     const safe=safeAdminCover(option.url);if(!safe)return;
     const box=el('article',undefined,'cover-option'),image=el('img');image.alt=option.title??title;
@@ -502,35 +603,53 @@ async function showBookCovers(target) {
     box.append(image,el('strong',option.title??title),el('small',Array.isArray(option.authors)?option.authors.join(', '):''),el('small',[option.provider,option.isbn,option.publisher,option.publishedDate,option.language].filter(Boolean).join(' · ')),use);
     const link=el('a','Open full image');link.href=safe;link.target='_blank';link.rel='noopener noreferrer';box.append(link);parent.append(box);
   }
-  function render() {
+  function renderComparison() {
     current.replaceChildren();
-    function comparison(label,url,caption) {
-      const box=el('article',undefined,'cover-comparison-card');box.append(el('h2',label));
-      if(safeAdminCover(url)) {const image=el('img',undefined,'cover-preview');image.src=url;image.alt=label;image.referrerPolicy='no-referrer';image.onerror=()=>{image.remove();box.append(el('p','Image no longer loads. The original reported URL is retained.','hint'));};box.append(image);const link=el('a','Open full image');link.href=url;link.target='_blank';link.rel='noopener noreferrer';box.append(link);}else box.append(el('p','No image available.','hint'));
-      box.append(el('p',caption,'hint'));
-      const safe=safeAdminCover(url);
-      if(safe){
-        const use=button('Use this cover',()=>decision('set_book_cover',{type:'book',id:snapshot.work_id},{
-          expected:snapshot.revision,payload:{url:safe},preview:safe,refresh,
-          description:`Use this cover for ${title} across Novori? This explicitly saves it as your manual choice, even if it is already the stored catalog selection.`,
+    function comparison(label, url, caption, empty, keepCurrent = false) {
+      const heading = el('h2', label);
+      heading.tabIndex = -1;
+      const frame = artworkImage(url, label, empty, 'artwork-stage');
+      const box = add(el('article', undefined, 'cover-comparison-card'), heading, frame,
+        el('p', caption, 'comparison-caption'));
+      const safe = safeAdminCover(url);
+      if (safe) {
+        const image = frame.querySelector('img');
+        const use = button(keepCurrent ? 'Keep this cover' : 'Use this cover', () => decision('set_book_cover', {
+          type: 'book', id: snapshot.work_id,
+        }, {
+          expected: snapshot.revision, payload: { url: safe }, preview: safe, refresh,
+          description: `Save this image as the cover for ${title} across Novori?`,
         }));
-        use.disabled=true;
-        const image=box.querySelector('img');
-        if(image){image.addEventListener('load',()=>{use.disabled=false;});image.addEventListener('error',()=>{use.disabled=true;});if(image.complete&&image.naturalWidth>0)use.disabled=false;}
-        box.append(use);
+        const locked = Boolean(snapshot.selection?.locked && safe === safeAdminCover(snapshot.selection?.url));
+        use.disabled = locked || !(image.complete && image.naturalWidth > 0);
+        image.addEventListener('load', () => { use.disabled = locked; });
+        image.addEventListener('error', () => { use.disabled = true; });
+        if (locked) use.textContent = 'Current cover locked';
+        const link = el('a', 'Full image');
+        link.href = safe;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        box.append(add(el('div', undefined, 'comparison-actions'), use, link));
       }
       current.append(box);
     }
-    const reports=snapshot.reports??[];
-    const latest=reports[0];
-    comparison('Cover the reader reported',latest?.cover_url,latest?`${pretty(latest.reason)} · Reported ${date(latest.updated_at)}. This is the image URL saved with their report.`:'No report exists for this book. You can still select a cover below.');
-    comparison('Catalog selection',snapshot.selection?.url,snapshot.selection?.locked?'This selection is manually locked.':'This is the stored catalog selection. A device may display a different cached or resolved image.');
-    if(latest&&latest.cover_url!==snapshot.selection?.url)current.append(el('p','These images differ. Review the reported image first; the stored selection alone does not tell us what the reader saw.','cover-mismatch'));
-    const different=[...new Map(reports.slice(1).filter(report=>report.cover_url&&report.cover_url!==latest?.cover_url).map(report=>[report.cover_url,report])).values()];
-    if(different.length){const more=el('details');more.append(el('summary',`${different.length} other reported image${different.length===1?'':'s'}`));for(const report of different){const link=el('a',`${pretty(report.reason)} · ${date(report.updated_at)}`);if(safeAdminCover(report.cover_url)){link.href=report.cover_url;link.target='_blank';link.rel='noopener noreferrer';more.append(link,el('br'));}}current.append(more);}
+    const report = chosenReport;
+    comparison('Reported cover', report?.cover_url, report
+      ? `${artworkReason(report.reason)} · ${reporterName(report.reporter)}`
+      : 'No reader report for this book.', 'No image submitted');
+    comparison('Current catalog cover', snapshot.selection?.url, snapshot.selection?.locked
+      ? 'Manually locked across Novori.'
+      : 'Selection saved in the catalog. Devices may still show a cached cover.', 'No catalog cover selected', true);
+  }
+
+  function render() {
+    renderComparison();
+    renderReporters();
     grid.replaceChildren();for(const option of snapshot.options)card(option);
-    if(!snapshot.options.length){grid.append(el('p','No saved alternatives yet. Search for more covers below.'));tools.open=true;}
-    grid.append(button('Find more covers',async()=>{tools.open=true;await searchForm.onsubmit({preventDefault(){}});},'secondary'));
+    if (!snapshot.options.length) {
+      grid.append(el('p', 'No saved alternatives.', 'hint'));
+      tools.open = true;
+    }
     warnings.replaceChildren();for(const warning of snapshot.warnings??[])warnings.append(el('p',warning,'hint'));
     historyBody.replaceChildren();if(!snapshot.history.length)historyBody.append(el('p','No manual changes yet.','hint'));
     for(const [index,change] of snapshot.history.entries()) {
@@ -626,103 +745,116 @@ function decision(
     }
   };
   d.append(form);
-  reason.focus();
+  (reason ?? submit).focus();
 }
 const writable = () =>
   identity.role === "owner" || identity.role === "moderator";
 const screens = {
   overview(main, d) {
-    const cards = el("div", undefined, "cards");
-    for (const [key, title] of [
-      ["pending_reports", "Reports to review"],
-      ["pending_screenings", "Unpublished submissions to review"],
-      ["readers", "Readers"],
-      ["clubs", "Clubs"],
-      ["posts", "Posts"],
-      ["auth_jobs", "Account jobs queued"],
-      ["pending_alerts", "Report emails queued"],
-      ["pending_screening_alerts", "Screening emails queued"],
-    ])
-      add(
-        cards,
-        add(
-          el("div", undefined, "card"),
-          el("small", title),
-          el("strong", d[key] ?? "—"),
-        ),
-      );
-    main.append(cards);
-    const panel = el("section", undefined, "panel");
-    add(
-      panel,
-      el("h2", "Start with the report inbox"),
-      el(
-        "p",
-        "A report is a request for review. Read the context before deciding whether to dismiss it, remove content, or restrict an account.",
-      ),
-      button("Review reports", async () => {
-        view = "reports";
-        page = 0;
-        await load();
-      }),
-    );
-    main.append(panel);
-    const worker = el("section", undefined, "panel");
-    add(
-      worker,
-      el("h3", "Background processing"),
-      el(
-        "p",
-        d.worker?.last_heartbeat
-          ? `Last successful run: ${date(d.worker.last_heartbeat)}`
-          : "The background worker has not reported a successful run yet.",
-      ),
-    );
+    const work = el('section', undefined, 'panel');
+    work.append(el('h2', 'Review queues'));
+    for (const [key, title, count] of [
+      ['book_reports', 'Book artwork', d.pending_artwork],
+      ['reports', 'Content reports', d.pending_reports],
+      ['screenings', 'Flagged submissions', d.pending_screenings],
+    ]) {
+      const item = button('', () => navigate(key), 'overview-queue');
+      item.append(el('strong', title), el('span', count == null ? 'Open queue' : `${count} pending`), el('span', '→', 'queue-arrow'));
+      work.append(item);
+    }
+    const stats = el('section', undefined, 'panel');
+    stats.append(el('h2', 'Community'));
+    table(stats, ['Activity', 'Total'], [['Readers', d.readers], ['Clubs', d.clubs], ['Posts', d.posts]]);
+    main.append(add(el('div', undefined, 'overview-panels'), work, stats));
+    const worker = el('section', undefined, 'panel');
+    worker.append(el('h2', 'Background processing'),
+      el('p', d.worker?.last_heartbeat ? `Last successful run · ${date(d.worker.last_heartbeat)}` : 'No successful run recorded.'));
+    table(worker, ['Queue', 'Pending'], [
+      ['Account jobs', d.auth_jobs], ['Report emails', d.pending_alerts], ['Screening emails', d.pending_screening_alerts],
+    ]);
     main.append(worker);
   },
   book_reports(main, d) {
-    const select = el('select'); select.setAttribute('aria-label','Book report status');
-    for (const value of ['pending','resolved','dismissed','all']) {
-      const option = el('option', pretty(value)); option.value = value; select.append(option);
+    const toolbar = el('div', undefined, 'artwork-queue-toolbar');
+    const filters = el('div', undefined, 'queue-filters');
+    filters.setAttribute('aria-label', 'Filter cover reports');
+    for (const value of ['pending', 'resolved', 'dismissed', 'all']) {
+      const filter = button(value[0].toUpperCase() + value.slice(1), () => {
+        status = value;
+        page = 0;
+        return load();
+      }, 'queue-filter');
+      filter.setAttribute('aria-pressed', String(status === value));
+      filters.append(filter);
     }
-    select.value = status;
-    select.onchange = async () => { status = select.value; page = 0; await load(); };
-    main.append(select);
-    if (['owner','moderator'].includes(identity.role)) {
-      const lookup=el('form',undefined,'cover-lookup');
-      const input=field(lookup,'Find a book to correct',{max:300});
-      input.placeholder='Paste a Novori book link, book ID or ISBN';
-      const submit=el('button','Open cover picker');submit.type='submit';lookup.append(submit);
-      lookup.onsubmit=async event=>{event.preventDefault();submit.disabled=true;try{await showBookCovers({book_id:input.value});}catch(error){showError(error.message,lookup);}finally{submit.disabled=false;}};
-      main.append(lookup);
+    toolbar.append(filters);
+    if (writable()) toolbar.append(button('Find a book', () => {
+      const modal = openDialog('Find a book', 'Open its cover editor by Novori link, book ID, or ISBN-13.');
+      const lookup = el('form', undefined, 'cover-lookup');
+      const input = field(lookup, 'Book link, ID, or ISBN', { max: 300 });
+      const submit = el('button', 'Open cover editor');
+      submit.type = 'submit';
+      lookup.append(submit);
+      modal.append(lookup, button('Cancel', () => modal.close(), 'link'));
+      input.focus();
+      lookup.onsubmit = async (event) => {
+        event.preventDefault();
+        submit.disabled = true;
+        try {
+          await showBookCovers({ book_id: input.value });
+          modal.close();
+        } catch (error) {
+          showError(error.message, lookup);
+        } finally {
+          submit.disabled = false;
+        }
+      };
+    }));
+    main.append(toolbar);
+
+    const queue = el('div', undefined, 'artwork-queue');
+    const columns = el('div', undefined, 'artwork-queue-head');
+    for (const label of ['Book & issue', 'Last reported image', 'Current catalog', 'Reporters', '']) columns.append(el('span', label));
+    if (d.rows.length) queue.append(columns);
+    else queue.append(el('p', 'No cover reports in this view.', 'empty'));
+    for (const row of d.rows) {
+      const item = el('article', undefined, 'artwork-queue-row');
+      const book = add(el('div', undefined, 'artwork-book'), el('h2', row.title),
+        el('small', (row.authors ?? []).join(', ')),
+        el('small', [
+          row.wrong_cover_count && `${row.wrong_cover_count} wrong`,
+          row.blurry_cover_count && `${row.blurry_cover_count} blurry`,
+          row.missing_cover_count && `${row.missing_cover_count} missing`,
+        ].filter(Boolean).join(' · '), 'artwork-issue'),
+        el('span', pretty(row.status), `badge ${row.status}`));
+      const reported = add(el('div', undefined, 'queue-artwork'),
+        el('small', 'Last reported image', 'queue-mobile-label'),
+        artworkImage(row.reported_cover_url, 'Most recent image submitted', 'No image submitted', 'artwork-thumb'));
+      const current = add(el('div', undefined, 'queue-artwork'),
+        el('small', 'Current catalog', 'queue-mobile-label'),
+        artworkImage(row.selection?.url, 'Current catalog cover', row.selection === undefined ? 'Unavailable' : 'No cover selected', 'artwork-thumb'));
+      const reporters = el('div', undefined, 'queue-reporters');
+      if (writable() && row.report_count === 1 && row.reporter) {
+        reporters.append(el('strong', reporterName(row.reporter)));
+      } else if (writable()) {
+        reporters.append(button(`${row.report_count} ${row.report_count === 1 ? 'reporter' : 'reporters'}`,
+          () => showBookCovers({ work_id: row.work_id }, row, true), 'link'));
+      } else {
+        reporters.append(el('strong', `${row.report_count} ${row.report_count === 1 ? 'reporter' : 'reporters'}`));
+      }
+      reporters.append(el('small', `${row.pending_count} pending`));
+      const controls = el('div', undefined, 'queue-controls');
+      if (writable()) controls.append(button('Review', () => showBookCovers({ work_id: row.work_id }, row)));
+      const link = el('a', 'Open book');
+      link.href = `https://novori.link/book/${encodeURIComponent(row.book_id)}`;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      controls.append(link);
+      item.append(book, reported, current, reporters, controls);
+      queue.append(item);
     }
-    main.append(el('p','Each reader counts once per catalog book, including its linked editions. Covers stay unchanged until a separate, verified correction is made.','hint'));
-    list(main, d.rows, row => [
-      el('strong', `${row.title} · ${row.report_count} ${row.report_count === 1 ? 'report' : 'reports'}`),
-      el('small', `${row.pending_count} pending · ${pretty(row.status)} · ${date(row.updated_at)}`),
-    ], row => {
-      const panel = detail(row.title, `${row.report_count} reports · ${row.pending_count} pending`);
-      panel.append(el('p',Array.isArray(row.authors) ? row.authors.join(', ') : '','hint'));
-      panel.append(el('p',`${row.wrong_cover_count} wrong artwork · ${row.blurry_cover_count} blurry · ${row.missing_cover_count} missing`));
-      const bookLink = el('a','Open reported book'); bookLink.href = `https://novori.link/book/${encodeURIComponent(row.book_id)}`;
-      bookLink.target = '_blank'; bookLink.rel = 'noopener noreferrer';
-      const links = el('div',undefined,'resource-links'); links.append(bookLink); panel.append(links);
-      if (typeof row.reported_cover_url === 'string' && /^https:\/\//.test(row.reported_cover_url)) {
-        const link = el('a','Open most recently reported cover'); link.href = row.reported_cover_url;
-        link.target = '_blank'; link.rel = 'noopener noreferrer'; links.append(link);
-      }
-      if(safeAdminCover(row.reported_cover_url)){const image=el('img',undefined,'cover-preview');image.src=row.reported_cover_url;image.alt='Cover the reader reported';image.referrerPolicy='no-referrer';panel.append(el('h2','Cover the reader reported'),image);}
-      if (['owner','moderator'].includes(identity.role)) panel.append(button('Choose replacement cover',()=>showBookCovers({work_id:row.work_id})));
-      if (row.pending_count && ['owner','moderator'].includes(identity.role)) {
-        const actions = el('div',undefined,'actions'); panel.append(actions);
-        for (const [value,label] of [['resolved','Mark resolved'],['dismissed','Dismiss reports']])
-          actions.append(button(label, () => decision('review_book_artwork', { type:'book', id:row.work_id }, {
-            expected: row.revision, payload:{decision:value},
-            description:'Record your review of the pending reports. This action does not replace or delete any book artwork.',
-          })));
-      }
-    });
-    pager(main,d.total);
+    main.append(queue);
+    if (d.total > 50) pager(main, d.total);
   },
   reports(main, d) {
     const toolbar = el("div", undefined, "toolbar"),
@@ -1203,11 +1335,15 @@ async function showReport(id) {
   add(split, context, actions);
   main.append(split);
 }
-async function showReader(id) {
-  const d = await api("reader_detail", { id }),
-    main = detail(
+async function showReader(id, back, backLabel) {
+  const requestGeneration = ++generation;
+  const d = await api("reader_detail", { id });
+  if (generation !== requestGeneration) return;
+  const main = detail(
       name(d.reader),
       `@${d.reader.username || "unavailable"} · ${restrictionText(d.restriction)}`,
+      back,
+      backLabel,
     ),
     split = el("div", undefined, "split"),
     p = el("section", undefined, "panel"),
@@ -1243,7 +1379,7 @@ async function showReader(id) {
             decision(
               action,
               { type: "reader", id },
-              { refresh: () => showReader(id) },
+              { refresh: () => showReader(id, back, backLabel) },
             ),
           action === "ban_reader" ? "danger" : "secondary",
         ),
