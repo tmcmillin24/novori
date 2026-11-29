@@ -53,6 +53,7 @@ export type BookDetailParams = {
   seriesPreviewPosition?: string;
   seriesPreviewDate?: string;
   seriesLookupId?: string;
+  verifiedSeriesMemberId?: string;
   seriesLookupIsbns?: string;
   searchOpeningKey?: string;
 };

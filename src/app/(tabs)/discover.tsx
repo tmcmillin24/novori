@@ -53,9 +53,10 @@ import { initialWindowMetrics, SafeAreaProvider, SafeAreaView } from 'react-nati
 import { NovoriColors } from '../../constants/novori-theme';
 import BookCoverImage from '../../components/BookCoverImage';
 import BookSearchRatings from '../../components/BookSearchRatings';
-import { searchResultOpening, searchSeriesOpening, type SearchSeriesLink } from '../../lib/discover-book-opening';
+import { resolveSearchSeriesSelection } from '../../lib/series-book-selection';
 import {
   getNovoriSearchBookCover,
+  getNovoriSearchBookIsbn,
   searchNovoriBooks,
   BOOK_SEARCH_PAGE_SIZE,
   mergeBookSearchPages,
@@ -1502,7 +1503,7 @@ type OpenBookOptions = {
   canonicalizeWork?: boolean;
   trustedCover?: boolean;
   discoveryId?: number;
-  series?: SearchSeriesLink;
+  verifiedSeries?: { id: number; bookId: number };
   searchResult?: GoogleBookItem;
 };
 
@@ -1512,8 +1513,10 @@ const DiscoverBookCard = memo(
     styles,
     goldColor,
     onOpenBook,
+    opening = false,
   }: {
     item: GoogleBookItem;
+    opening?: boolean;
     styles: DiscoverStyles;
     goldColor: string;
     onOpenBook: (
@@ -1570,6 +1573,8 @@ const DiscoverBookCard = memo(
         ]}
         accessibilityRole="button"
         accessibilityHint="Opens book details"
+        accessibilityState={{ busy: opening }}
+        disabled={opening}
         onPress={() =>
           onOpenBook(
             item.id,
@@ -1578,10 +1583,12 @@ const DiscoverBookCard = memo(
               title:
                 info.title,
               subtitle: info.subtitle,
+              ...(item.novoriWork?.resolvedSeriesEdition
+                ? { verifiedSeries: item.novoriWork.series, trustedCover: true } : {}),
               rating: item.novoriWork?.hardcoverRating,
               ratingsCount: item.novoriWork?.hardcoverRatingsCount,
-              series: item.novoriWork?.series,
-              ...(item.novoriSearch ? { searchResult: item } : {}),
+              ...(item.novoriSearch || (item.novoriWork?.series && !item.novoriWork.resolvedSeriesEdition)
+                ? { searchResult: item } : {}),
               authors:
                 info.authors,
               isbn,
@@ -1665,13 +1672,17 @@ const DiscoverBookCard = memo(
           ) : null}
 
         </View>
-        <Ionicons
-          name="chevron-forward"
-          size={18}
-          color={goldColor}
-          style={styles.bookDetailsChevron}
-          accessible={false}
-        />
+        {opening ? (
+          <ActivityIndicator size="small" color={goldColor} style={styles.bookDetailsChevron} />
+        ) : (
+          <Ionicons
+            name="chevron-forward"
+            size={18}
+            color={goldColor}
+            style={styles.bookDetailsChevron}
+            accessible={false}
+          />
+        )}
       </Pressable>
     );
   }
@@ -2088,6 +2099,8 @@ export default function DiscoverScreen() {
   const nextBookPage = useRef(BOOK_SEARCH_PAGE_SIZE);
   const loadingBookPage = useRef(false);
   const activeBookSearch = useRef('');
+  const pendingBookOpen = useRef<{ id: string } | null>(null);
+  const [openingBookId, setOpeningBookId] = useState<string | null>(null);
   const initialBookSearchPending = useRef<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -2308,6 +2321,8 @@ export default function DiscoverScreen() {
             false;
           discoverFocusedRef.current =
             false;
+          pendingBookOpen.current = null;
+          setOpeningBookId(null);
         };
       },
       []
@@ -3179,19 +3194,57 @@ export default function DiscoverScreen() {
 
   const openBook =
     useCallback(
-      (
+      async (
         bookId: string,
         options?: OpenBookOptions
       ) => {
+        if (options?.searchResult) {
+          if (pendingBookOpen.current?.id === bookId) return;
+          const pending = { id: bookId };
+          pendingBookOpen.current = pending;
+          setOpeningBookId(bookId);
+          const requestId = latestRequestRef.current;
+          const stillOpening = () => pendingBookOpen.current === pending &&
+            discoverFocusedRef.current && latestRequestRef.current === requestId;
+          try {
+            const edition = await resolveSearchSeriesSelection(options.searchResult);
+            if (!stillOpening()) return;
+            bookId = edition.id;
+            options = {
+              title: edition.volumeInfo.title,
+              subtitle: edition.volumeInfo.subtitle,
+              authors: edition.volumeInfo.authors,
+              isbn: getNovoriSearchBookIsbn(edition) ?? undefined,
+              coverUrl: getNovoriSearchBookCover(edition) ?? undefined,
+              rating: edition.novoriWork?.hardcoverRating,
+              ratingsCount: edition.novoriWork?.hardcoverRatingsCount,
+              ...(edition.novoriWork?.resolvedSeriesEdition
+                ? { verifiedSeries: edition.novoriWork.series, trustedCover: true } : {}),
+            };
+          } catch {
+            if (stillOpening()) Alert.alert('Could not open book', 'Please tap the book to try again.');
+            return;
+          } finally {
+            if (pendingBookOpen.current === pending) {
+              pendingBookOpen.current = null;
+              setOpeningBookId(null);
+            }
+          }
+        } else {
+          pendingBookOpen.current = null;
+          setOpeningBookId(null);
+        }
         if (activeBookSearch.current) recentSearches.remember(activeBookSearch.current);
         router.push({
           pathname:
             '/book/[id]',
           params: {
             id: bookId,
-            ...searchSeriesOpening(options?.series),
-            ...(options?.searchResult ? searchResultOpening(options.searchResult) : {}),
             source: 'discover',
+            ...(options?.verifiedSeries ? {
+              seriesLookupId: String(options.verifiedSeries.id),
+              verifiedSeriesMemberId: String(options.verifiedSeries.bookId),
+            } : {}),
             ...(options?.subtitle ? { clickedSubtitle: options.subtitle } : {}),
             ...(options?.rating != null ? { clickedRating: String(options.rating) } : {}),
             ...(options?.ratingsCount != null ? { clickedRatingsCount: String(options.ratingsCount) } : {}),
@@ -3330,6 +3383,7 @@ export default function DiscoverScreen() {
           goldColor={
             colors.gold
           }
+          opening={openingBookId === item.id}
           onOpenBook={
             openBook
           }
@@ -3338,6 +3392,7 @@ export default function DiscoverScreen() {
       [
         colors.gold,
         openBook,
+        openingBookId,
         styles,
       ]
     );
