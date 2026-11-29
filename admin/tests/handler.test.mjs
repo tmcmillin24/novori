@@ -336,8 +336,46 @@ test('support cannot approve unpublished submissions',async()=>{
 test('book reports use the grouped queue and support cannot resolve them',async()=>{
  const calls=[];
  const q={select(...args){calls.push(['select',...args]);return this;},order(...args){calls.push(['order',...args]);return this;},range(...args){calls.push(['range',...args]);return this;},eq(...args){calls.push(['eq',...args]);return this;},then(resolve){resolve({data:[{work_id:target,report_count:3}],count:1});}};
- const data=await dispatchAdmin({from:table=>{assert.equal(table,'novori_book_artwork_report_queue');return q;}},{user:{id},member:{role:'owner'}},{action:'book_reports',page:1,status:'pending'});
- assert.equal(data.rows.length,1);assert.equal(data.rows[0].report_count,3);
+ const selection={select:()=>selection,in:(key,values)=>{assert.equal(key,'work_id');assert.deepEqual(values,[target]);return selection;},eq:async()=>({data:[{work_id:target,candidate_id:id,locked:false}]})};
+ const candidates={select:()=>candidates,in:async()=>({data:[{id,url:'https://images.isbndb.com/current.jpg'}]})};
+ const data=await dispatchAdmin({from:table=>{const query={novori_book_artwork_report_queue:q,book_cover_selections:selection,book_cover_candidates:candidates}[table];assert.ok(query,table);return query;}},{user:{id},member:{role:'owner'}},{action:'book_reports',page:1,status:'pending'});
+ assert.equal(data.rows.length,1);assert.equal(data.rows[0].report_count,3);assert.equal(data.rows[0].selection.url,'https://images.isbndb.com/current.jpg');
  assert.ok(calls.some(c=>c[0]==='range'&&c[1]===50&&c[2]===99));
  await assert.rejects(dispatchAdmin({}, {user:{id},member:{role:'support'}},{action:'review_book_artwork'}),/Moderator access/);
+});
+
+test('only owners and moderators can see the profile for a single artwork reporter', async () => {
+  const row = { work_id: target, report_count: 1 };
+  const reporter = { id, username: 'reader', display_name: 'Reader' };
+  const tables = {
+    novori_book_artwork_report_queue: [row],
+    book_cover_selections: [],
+    book_artwork_reports: [{ work_id: target, reporter_id: id }],
+    profiles: [reporter],
+  };
+
+  for (const role of ['owner', 'moderator', 'support']) {
+    const queried = [];
+    const client = {
+      from(table) {
+        queried.push(table);
+        return {
+          select() { return this; },
+          order() { return this; },
+          range() { return this; },
+          eq() { return this; },
+          in() { return this; },
+          then(resolve) { resolve({ data: tables[table], count: tables[table].length }); },
+        };
+      },
+    };
+    const result = await dispatchAdmin(client, { user: { id }, member: { role } }, { action: 'book_reports' });
+    if (role === 'support') {
+      assert.deepEqual(queried, ['novori_book_artwork_report_queue', 'book_cover_selections']);
+      assert.equal(Object.hasOwn(result.rows[0], 'reporter'), false);
+    } else {
+      assert.deepEqual(result.rows[0].reporter, reporter);
+      assert.equal(result.rows[0].reporter_id, undefined);
+    }
+  }
 });

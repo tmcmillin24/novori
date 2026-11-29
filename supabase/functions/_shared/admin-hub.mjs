@@ -196,8 +196,8 @@ export async function runAdminJobs(client, { sendAlert, moderationConfigured = f
   return { synchronized, failed, delivered, alerts };
 }
 async function overview(client) {
-  const count = async (table, filter) => {
-    let q = client.from(table).select("id", { count: "exact", head: true });
+  const count = async (table, filter, column = "id") => {
+    let q = client.from(table).select(column, { count: "exact", head: true });
     if (table === "novori_admin_auth_jobs")
       q = q.in("status", ["pending", "processing"]);
     else if (filter) q = q.eq(...filter);
@@ -214,6 +214,7 @@ async function overview(client) {
     count("novori_admin_auth_jobs"),
     count("novori_admin_report_alerts", ["status", "pending"]),
     count("novori_screening_alerts", ["status", "pending"]),
+    count("novori_book_artwork_report_queue", ["status", "pending"], "work_id"),
   ]);
   return Object.fromEntries(
     [
@@ -225,9 +226,55 @@ async function overview(client) {
       "auth_jobs",
       "pending_alerts",
       "pending_screening_alerts",
+      "pending_artwork",
     ].map((key, i) => [key, values[i]]),
   );
 }
+async function artworkReporterProfiles(client, reports) {
+  const ids = [...new Set(reports.map(report => report.reporter_id).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const profiles = check(await client.from('profiles').select('id,username,display_name').in('id', ids));
+  return new Map((profiles ?? []).map(profile => [profile.id, profile]));
+}
+
+async function artworkReports(client, workId, page = 0) {
+  const start = page * 50;
+  const result = await client.from('book_artwork_reports')
+    .select('id,reporter_id,cover_url,reason,book_id,created_at,updated_at,status', { count: 'exact' })
+    .eq('work_id', workId).order('updated_at', { ascending: false }).order('id').range(start, start + 49);
+  const reports = check(result) ?? [];
+  const profiles = await artworkReporterProfiles(client, reports);
+  return {
+    rows: reports.map(({ reporter_id, ...report }) => ({
+      ...report, reporter: profiles.get(reporter_id) ?? null,
+    })),
+    total: result.count ?? reports.length,
+  };
+}
+
+async function artworkSelections(client, workIds) {
+  const selections = check(await client.from('book_cover_selections').select('work_id,candidate_id,locked')
+    .in('work_id', workIds).eq('status', 'selected')) ?? [];
+  const ids = [...new Set(selections.map(row => row.candidate_id).filter(Boolean))];
+  const candidates = ids.length
+    ? check(await client.from('book_cover_candidates').select('id,url').in('id', ids)) ?? []
+    : [];
+  const urls = new Map(candidates.map(candidate => [candidate.id, safeAdminCover(candidate.url)]));
+  return new Map(selections.map(row => [row.work_id, { url: urls.get(row.candidate_id) ?? null, locked: row.locked }]));
+}
+
+async function artworkSingleReporters(client, workIds) {
+  if (!workIds.length) return new Map();
+  const reports = check(await client.from('book_artwork_reports').select('work_id,reporter_id').in('work_id', workIds)) ?? [];
+  const profiles = await artworkReporterProfiles(client, reports);
+  const byWork = new Map();
+  for (const row of reports) {
+    // A second report could have arrived after the queue snapshot.
+    byWork.set(row.work_id, byWork.has(row.work_id) ? null : profiles.get(row.reporter_id) ?? null);
+  }
+  return byWork;
+}
+
 export async function dispatchAdmin(client, identity, input, settings = {}) {
   const { member, user } = identity,
     action = input.action;
@@ -253,6 +300,10 @@ export async function dispatchAdmin(client, identity, input, settings = {}) {
     };
   const page = clampPage(input.page),
     start = page * 50;
+  if (action === 'book_artwork_reporters') {
+    if (!roleAllows(member.role, action)) throw new AdminError('Moderator access required.',403);
+    return artworkReports(client, validateId(input.work_id), page);
+  }
   if (['book_cover_options','find_book_covers','set_book_cover','undo_book_cover'].includes(action)) {
     if (!['owner','moderator'].includes(member.role)) throw new AdminError('Moderator access required.',403);
     if (['set_book_cover','undo_book_cover'].includes(action)) {
@@ -281,13 +332,13 @@ export async function dispatchAdmin(client, identity, input, settings = {}) {
     }
     const snapshot = check(await client.rpc('novori_admin_book_cover_options',{p_work:validateId(workId)}));
     if (!snapshot?.editions?.length) throw new AdminError('No cached editions found.',404);
-    const reports = check(await client.from('book_artwork_reports').select('cover_url,reason,book_id,created_at,updated_at,status').eq('work_id',workId).order('updated_at',{ascending:false}).limit(50));
+    const reports = await artworkReports(client, workId);
     let extra = {options:[],warnings:[]};
     if (action === 'find_book_covers') {
       if (!settings.findBookCovers) throw new AdminError('Provider cover lookup is not configured.',503);
       extra = await settings.findBookCovers(snapshot,user.id,input.query);
     }
-    return {...snapshot,reports:reports ?? [],options:[...coverOptions(snapshot),...extra.options].filter((row,index,all)=>all.findIndex(other=>other.url===row.url)===index),warnings:extra.warnings};
+    return {...snapshot,reports:reports.rows,reports_total:reports.total,options:[...coverOptions(snapshot),...extra.options].filter((row,index,all)=>all.findIndex(other=>other.url===row.url)===index),warnings:extra.warnings};
   }
   if (action === 'book_reports') {
     let query = client.from('novori_book_artwork_report_queue').select('*', { count: 'exact' })
@@ -295,7 +346,23 @@ export async function dispatchAdmin(client, identity, input, settings = {}) {
       .order('work_id', { ascending: true }).range(start, start + 49);
     if (['pending','resolved','dismissed'].includes(input.status)) query = query.eq('status', input.status);
     const result = await query;
-    return { rows: check(result), total: result.count, page };
+    const rows = check(result) ?? [];
+    if (!rows.length) return { rows, total: result.count, page };
+    const [selections, reporters] = await Promise.all([
+      artworkSelections(client, rows.map(row => row.work_id)),
+      roleAllows(member.role, action)
+        ? artworkSingleReporters(client, rows.filter(row => row.report_count === 1).map(row => row.work_id))
+        : new Map(),
+    ]);
+    return {
+      rows: rows.map(row => ({
+        ...row,
+        selection: selections.get(row.work_id) ?? null,
+        ...(roleAllows(member.role, action) ? { reporter: reporters.get(row.work_id) ?? null } : {}),
+      })),
+      total: result.count,
+      page,
+    };
   }
   if (action === 'review_book_artwork') {
     if (!['owner','moderator'].includes(member.role)) throw new AdminError('Moderator access required.',403);
