@@ -2,7 +2,7 @@ import { jest, beforeAll, test, expect } from '@jest/globals';
 import React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import BookCoverImage from '../src/components/BookCoverImage';
-import { publishCatalogCovers } from '../src/lib/canonical-book-covers';
+import { getCanonicalBookCover, publishCatalogCovers } from '../src/lib/canonical-book-covers';
 
 jest.mock('expo-image', () => ({ Image: 'ExpoImage' }));
 jest.mock('../src/lib/supabase', () => ({ supabase: { functions: { invoke: jest.fn() } } }));
@@ -37,6 +37,28 @@ test('a failed image never switches a thumbnail to different provider artwork', 
   await act(async () => { view!.root.findByType('ExpoImage' as any).props.onError({ error: 'offline' }); });
   expect(view!.root.findByType('ExpoImage' as any).props.source.uri).toBe('https://locked/manual-cover.jpg');
   expect(onError).toHaveBeenCalledTimes(1);
+  await act(async () => { view!.unmount(); });
+});
+
+test('saved Hardcover art uses the CDN in both sizes without changing the catalog on a delivery failure', async () => {
+  const input = { googleBookId: 'saved-hardcover' };
+  const original = 'https://assets.hardcover.app/edition/30438817/content.jpeg';
+  const delivery = 'https://covers.novori.link/hardcover/edition/30438817/content.jpeg';
+  publishCatalogCovers({ 'saved-hardcover': original }, {
+    'saved-hardcover': { alternatives: [original, 'https://images.isbndb.com/backup.jpg'] },
+  });
+  let view: renderer.ReactTestRenderer;
+  await act(async () => {
+    view = renderer.create(<>
+      <BookCoverImage {...input} style={{ width: 75, height: 112 }} />
+      <BookCoverImage {...input} style={{ width: 400, height: 600 }} />
+    </>);
+  });
+  const images = () => view!.root.findAllByType('ExpoImage' as any);
+  expect(images().map(image => image.props.source.uri)).toEqual([delivery, delivery]);
+  await act(async () => { images()[0].props.onError({ error: 'offline' }); });
+  expect(getCanonicalBookCover(input)).toBe(original);
+  expect(images().map(image => image.props.source.uri)).toEqual([delivery, delivery]);
   await act(async () => { view!.unmount(); });
 });
 
