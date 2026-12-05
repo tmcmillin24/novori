@@ -1,4 +1,5 @@
 import { safeAdminCover } from '../../supabase/functions/_shared/admin-book-covers.mjs';
+import { coverDeliveryUrl } from '../../covers-cdn/urls.cjs';
 import { createClient } from "@supabase/supabase-js";
 const config = __CONFIG__,
   root = document.querySelector("#app"),
@@ -509,8 +510,8 @@ const reporterName = reporter => reporter?.display_name
 
 function artworkImage(url, label, empty, className) {
   const frame = el('div', undefined, className);
-  const safe = safeAdminCover(url);
-  if (!safe) return add(frame, el('small', url ? 'Image preview unavailable' : empty, 'artwork-placeholder'));
+  const display = coverDeliveryUrl(safeAdminCover(url));
+  if (!display) return add(frame, el('small', url ? 'Image preview unavailable' : empty, 'artwork-placeholder'));
   const image = el('img');
   image.alt = label;
   image.loading = 'lazy';
@@ -519,7 +520,7 @@ function artworkImage(url, label, empty, className) {
     image.hidden = true;
     frame.append(el('small', 'Image unavailable', 'artwork-placeholder'));
   }, { once: true });
-  image.src = safe;
+  image.src = display;
   return add(frame, image);
 }
 
@@ -686,7 +687,9 @@ async function showBookCovers(target, row, showReporters = false) {
     }
   }
   function card(option,parent=grid) {
-    const safe=safeAdminCover(option.url);if(!safe)return;
+    const safe=safeAdminCover(option.url);
+    const display=coverDeliveryUrl(safe);
+    if(!display)return;
     const box=el('article',undefined,'cover-option'),image=el('img');image.alt=option.title??title;
     image.referrerPolicy='no-referrer';image.loading='lazy';
     const selected=safe===snapshot.selection?.url;
@@ -697,7 +700,7 @@ async function showBookCovers(target, row, showReporters = false) {
     use.disabled=true;
     image.onload=()=>{use.disabled=selected&&snapshot.selection?.locked;};
     image.onerror=()=>{use.disabled=true;box.append(el('p','Image unavailable. Choose another option.','hint'));};
-    image.src=safe;
+    image.src=display;
     const linkedEdition = snapshot.candidates?.find(candidate => candidate.url === safe)?.edition_id;
     const authors = option.authors ?? (linkedEdition
       ? snapshot.editions.find(edition => edition.id === linkedEdition)?.metadata?.volumeInfo?.authors
@@ -705,7 +708,7 @@ async function showBookCovers(target, row, showReporters = false) {
     box.append(image, el('strong', option.title ?? title));
     if (Array.isArray(authors) && authors.length) box.append(el('small', authors.join(', ')));
     box.append(use);
-    const link=el('a','Open full image');link.href=safe;link.target='_blank';link.rel='noopener noreferrer';box.append(link);parent.append(box);
+    const link=el('a','Open full image');link.href=display;link.target='_blank';link.rel='noopener noreferrer';box.append(link);parent.append(box);
   }
   function renderComparison() {
     current.replaceChildren();
@@ -716,8 +719,8 @@ async function showBookCovers(target, row, showReporters = false) {
       const box = add(el('article', undefined, 'cover-comparison-card'), heading, frame,
         el('p', caption, 'comparison-caption'));
       const safe = safeAdminCover(url);
-      if (safe) {
-        const image = frame.querySelector('img');
+      const image = frame.querySelector('img');
+      if (safe && image) {
         const use = button(keepCurrent ? 'Keep this cover' : 'Use this cover', () => decision('set_book_cover', {
           type: 'book', id: snapshot.work_id,
         }, {
@@ -730,7 +733,7 @@ async function showBookCovers(target, row, showReporters = false) {
         image.addEventListener('error', () => { use.disabled = true; });
         if (locked) use.textContent = 'Current cover locked';
         const link = el('a', 'Full image');
-        link.href = safe;
+        link.href = image.src;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         box.append(add(el('div', undefined, 'comparison-actions'), use, link));
@@ -776,7 +779,7 @@ async function showBookCovers(target, row, showReporters = false) {
   searchForm.onsubmit=async event=>{event.preventDefault();fetchButton.disabled=true;try{
     const next=await api('find_book_covers',{work_id:snapshot.work_id,query:query.value});if(!searchForm.isConnected)return;snapshot=next;render();
   }catch(error){showError(error.message,panel);}finally{fetchButton.disabled=false;}};
-  manual.onsubmit=event=>{event.preventDefault();const safe=safeAdminCover(url.value.trim());if(!safe){showError('Use a stable HTTPS image URL from ISBNdb, Hardcover, Google Books or Open Library.',manual);return;}card({url:safe,title,provider:'Manual URL'});};
+  manual.onsubmit=event=>{event.preventDefault();const safe=safeAdminCover(url.value.trim());if(!coverDeliveryUrl(safe)){showError('Use a stable HTTPS image URL from ISBNdb, Hardcover, Google Books or Open Library.',manual);return;}card({url:safe,title,provider:'Manual URL'});};
   if (!currentArtworkUrl(snapshot, previewBook) && previewBook.book_id) {
     previewPending = true;
     const lookup = previewBook.previewLookup
@@ -802,7 +805,8 @@ function decision(
     description ||
       "Record a clear reason. Reader notices include this reason for warnings and account restrictions.",
   );
-  if (preview) { const image = el("img",undefined,"cover-preview"); image.src = preview; image.alt = "Selected replacement cover"; image.referrerPolicy = "no-referrer"; d.append(image); }
+  const previewUrl = coverDeliveryUrl(preview);
+  if (previewUrl) { const image = el("img",undefined,"cover-preview"); image.src = previewUrl; image.alt = "Selected replacement cover"; image.referrerPolicy = "no-referrer"; d.append(image); }
   const form = el("form");
   const coverAction = ["set_book_cover","undo_book_cover"].includes(action);
   const resolveArtwork = action === 'review_book_artwork' && payload.decision === 'resolved';

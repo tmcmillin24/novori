@@ -1,4 +1,5 @@
 import {safeAdminCover} from '../../supabase/functions/_shared/admin-book-covers.mjs';
+import {coverDeliveryUrl} from '../../covers-cdn/urls.cjs';
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -38,6 +39,7 @@ async function app({
   let verified = !mfa;
   const calls = [];
   w.safeAdminCover = safeAdminCover;
+  w.coverDeliveryUrl = coverDeliveryUrl;
   w.__CONFIG__ = { url: "https://oanpmuiuuwljknwvyzev.supabase.co", key };
   w.AbortSignal = AbortSignal;
   w.HTMLDialogElement.prototype.showModal = function () {
@@ -412,6 +414,31 @@ test('manual preview rejects unsafe URLs without a write or provider lookup',asy
  const input=w.document.querySelector('input[type=url]');input.value='https://evil.test/a';input.form.dispatchEvent(new w.Event('submit',{cancelable:true}));
  assert.match(input.form.textContent,/stable HTTPS/);assert.equal(calls.some(call=>['set_book_cover','find_book_covers'].includes(call.action)),false);
  dom.window.close();
+});
+
+test('Hardcover previews and full images use Novori while saved overrides retain the provider URL', async () => {
+  const original = 'https://assets.hardcover.app/edition/30438817/content.jpeg';
+  const delivery = 'https://covers.novori.link/hardcover/edition/30438817/content.jpeg';
+  const { w, dom, calls } = await app({ queueSelection: { url: original }, detailSelection: { url: original } });
+  await until(() => w.document.querySelector('nav'));
+  click(w, 'Book artwork');
+  await until(() => w.document.querySelector('.artwork-queue-row'));
+  assert.equal(w.document.querySelector('img[alt="Current catalog cover"]').src, delivery);
+  click(w, 'Review');
+  await until(() => w.document.querySelector('.cover-comparison'));
+  assert.ok([...w.document.querySelectorAll('.cover-comparison a')].some(link => link.href === delivery));
+  const input = w.document.querySelector('input[type=url]');
+  input.value = original;
+  input.form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+  const option = [...w.document.querySelectorAll('.cover-option')].find(card => card.querySelector('img').src === delivery);
+  assert.equal(option.querySelector('a').href, delivery);
+  option.querySelector('img').dispatchEvent(new w.Event('load'));
+  option.querySelector('button').click();
+  assert.equal(w.document.querySelector('dialog img').src, delivery);
+  w.document.querySelector('dialog form').dispatchEvent(new w.Event('submit', { cancelable: true }));
+  await until(() => calls.some(call => call.action === 'set_book_cover'));
+  assert.equal(calls.find(call => call.action === 'set_book_cover').payload.url, original);
+  dom.window.close();
 });
 
 test('catalog comparison image can be explicitly pinned without a typed reason',async()=>{

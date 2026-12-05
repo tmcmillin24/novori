@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { AccessibilityInfo, Animated, Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { useNovoriTheme } from '../context/theme-context';
 import { getBookCartCountSnapshot, refreshBookCartCount, subscribeBookCartCount, subscribeCartAdditions } from '../lib/book-cart-count';
+import { moderationMediaUrl } from '../lib/moderation-media-url';
 
 export default function CartShortcut({ animateAdditions = false }: { animateAdditions?: boolean }) {
   const { colors } = useNovoriTheme(), router = useRouter();
@@ -44,6 +45,7 @@ export default function CartShortcut({ animateAdditions = false }: { animateAddi
       animation.current.start(({ finished }) => { if (finished) setAdded(null); });
     });
   }), [animateAdditions, width, height, flight, bounce]);
+  const addedCoverUrl = moderationMediaUrl(added?.coverUrl);
   return <View ref={anchor} collapsable={false} style={{ position: 'relative', zIndex: 20 }}>
     <Animated.View style={{ transform: [{ scale: bounce }] }}>
       <Pressable accessibilityRole="button" accessibilityLabel={`Open Book Cart${count === null ? '' : `, ${count} ${count === 1 ? 'book' : 'books'}`}`}
@@ -56,13 +58,13 @@ export default function CartShortcut({ animateAdditions = false }: { animateAddi
       </Pressable>
     </Animated.View>
     {added ? <>
-      {!reduceMotion.current && added.coverUrl ? <Animated.View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      {!reduceMotion.current && addedCoverUrl ? <Animated.View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
         style={{ position: 'absolute', width: 40, height: 60, top: 0, left: 0, opacity: flight.interpolate({ inputRange: [0, 0.85, 1], outputRange: [1, 1, 0] }), transform: [
           { translateX: flight.interpolate({ inputRange: [0, 1], outputRange: [added.x, 2] }) },
           { translateY: flight.interpolate({ inputRange: [0, 1], outputRange: [added.y, 0] }) },
           { scale: flight.interpolate({ inputRange: [0, 1], outputRange: [1, 0.25] }) },
         ] }}>
-        <Image source={added.coverUrl} cachePolicy="memory-disk" contentFit="cover" style={{ width: 40, height: 60, borderRadius: 4 }}/>
+        <Image source={addedCoverUrl} cachePolicy="memory-disk" contentFit="cover" style={{ width: 40, height: 60, borderRadius: 4 }}/>
       </Animated.View> : null}
       <View pointerEvents="none" style={{ position: 'absolute', right: 0, top: 52, width: 180, borderRadius: 12, padding: 10, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.gold }}>
         <Text style={{ color: colors.gold, fontSize: 12, fontFamily: 'Inter_600SemiBold' }}>Added to Book Cart</Text>

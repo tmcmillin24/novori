@@ -1,5 +1,6 @@
 import { build } from "esbuild";
 import { mkdir, rm, writeFile, copyFile } from "node:fs/promises";
+import { COVER_CDN_ORIGIN } from '../covers-cdn/urls.cjs';
 const url =
   process.env.NOVORI_SUPABASE_URL || "https://oanpmuiuuwljknwvyzev.supabase.co";
 const key = process.env.NOVORI_SUPABASE_PUBLISHABLE_KEY || "";
@@ -44,6 +45,6 @@ await Promise.all([
 ]);
 await writeFile(
   "dist/_headers",
-  `/*\n  Cache-Control: no-store\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  X-Frame-Options: DENY\n  Permissions-Policy: camera=(), microphone=(), geolocation=()\n  X-Robots-Tag: noindex, nofollow\n  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ${url}; img-src 'self' data: ${url} https://images.isbndb.com https://assets.hardcover.app https://books.google.com https://books.googleusercontent.com https://covers.openlibrary.org; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'\n`,
+  `/*\n  Cache-Control: no-store\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  X-Frame-Options: DENY\n  Permissions-Policy: camera=(), microphone=(), geolocation=()\n  X-Robots-Tag: noindex, nofollow\n  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ${url}; img-src 'self' data: ${url} https://images.isbndb.com ${COVER_CDN_ORIGIN} https://books.google.com https://books.googleusercontent.com https://covers.openlibrary.org; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'\n`,
 );
 console.log("Built Novori Admin. Public configuration only.");
