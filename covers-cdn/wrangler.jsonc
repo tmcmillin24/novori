@@ -1,0 +1,12 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "novori-book-covers",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-05",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "covers.novori.link", "custom_domain": true }],
+  "r2_buckets": [{ "binding": "BOOK_COVERS", "bucket_name": "novori-book-covers" }],
+  "ratelimits": [{ "name": "COVER_DOWNLOADS", "namespace_id": "513842", "simple": { "limit": 150, "period": 60 } }],
+  "observability": { "enabled": true, "head_sampling_rate": 0.05 }
+}

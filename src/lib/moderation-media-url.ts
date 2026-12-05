@@ -1,7 +1,9 @@
-/** Resolve only reader-uploaded media at render time, including old local caches.
- * Catalog cover URLs and local crop/preview files pass through unchanged. */
+import { coverDeliveryUrl } from '../../covers-cdn/urls.cjs';
+
+/** Resolve image delivery at render time, including URLs from old local caches. */
 export function moderationMediaUrl(uri: string | null | undefined): string | undefined {
-  if (!uri) return undefined;
+  const deliveryUrl = coverDeliveryUrl(uri);
+  if (!uri || deliveryUrl !== uri) return deliveryUrl;
   const origin = process.env.EXPO_PUBLIC_MODERATION_MEDIA_ORIGIN?.replace(/\/$/, '');
   const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL?.replace(/\/$/, '');
   if (!origin || !supabaseUrl) return uri;
