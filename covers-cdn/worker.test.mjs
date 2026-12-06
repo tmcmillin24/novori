@@ -10,6 +10,7 @@ const delivery = `${COVER_CDN_ORIGIN}/${storedKey}`;
 const catalogPaths = [
   '/book_mappings/7332415/e3dcf34cb6632d5de4f946fbbd5d20558f3d69d6.jpeg',
   '/edition/30401209/56587784._SX98_.jpg',
+  '/editions/1589497/2979196565308831-lf%202.jpeg',
 ];
 const bytes = Uint8Array.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 255, 217]);
 const jpeg = () => new Response(bytes, { headers: { 'Content-Type': 'image/jpeg' } });
@@ -116,6 +117,7 @@ test('unsupported paths and methods never contact R2 or a remote origin', async 
   for (const invalid of [
     '/?url=https://assets.hardcover.app/edition/42/content.jpeg',
     '/hardcover/edition/42/cover.svg', '/hardcover/edition/42/%2foutside.jpg',
+    '/hardcover/edition/42/cover%2foutside.jpg', '/hardcover/edition/42/cover%2520.jpg',
     '/hardcover/assets.hardcover.app/edition/42/content.jpeg',
   ]) assert.equal((await h.request(`${COVER_CDN_ORIGIN}${invalid}`)).status, 404);
   assert.equal((await h.request(delivery, { method: 'POST' })).status, 405);
