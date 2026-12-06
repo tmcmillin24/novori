@@ -39,7 +39,7 @@ export async function buildLegalPages(output) {
     await mkdir(new URL(`${path}/`, output), { recursive: true });
     await writeFile(
       new URL(`${path}/index.html`, output),
-      legalPage({ ...document, body, updated: legal.updated }),
+      legalPage({ ...document, body, updated: document.updated ?? legal.updated }),
     );
   }
   const body =
