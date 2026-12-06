@@ -48,17 +48,15 @@ async function readCoverBytes(stream) {
   return bytes;
 }
 
-function hasImageSignature(bytes, type) {
-  if (!bytes || bytes.length < 16) return false;
+function imageType(bytes) {
+  if (!bytes || bytes.length < 16) return undefined;
   const header = String.fromCharCode(...bytes.subarray(0, 16));
-  switch (type) {
-    case 'image/jpeg': return header.startsWith('\xff\xd8\xff');
-    case 'image/png': return header.startsWith('\x89PNG\r\n\x1a\n');
-    case 'image/gif': return header.startsWith('GIF87a') || header.startsWith('GIF89a');
-    case 'image/webp': return header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP';
-    case 'image/avif': return header.slice(4, 12) === 'ftypavif' || header.slice(4, 12) === 'ftypavis';
-  }
-  return false;
+  if (header.startsWith('\xff\xd8\xff')) return 'image/jpeg';
+  if (header.startsWith('\x89PNG\r\n\x1a\n')) return 'image/png';
+  if (header.startsWith('GIF87a') || header.startsWith('GIF89a')) return 'image/gif';
+  if (header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP') return 'image/webp';
+  if (header.slice(4, 12) === 'ftypavif' || header.slice(4, 12) === 'ftypavis') return 'image/avif';
+  return undefined;
 }
 
 async function storeCover(bucket, key, path) {
@@ -66,14 +64,15 @@ async function storeCover(bucket, key, path) {
     redirect: 'manual',
     signal: AbortSignal.timeout(8000),
   });
-  const type = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
+  const declaredType = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
   const length = Number(response.headers.get('Content-Length'));
-  if (response.status !== 200 || !coverTypes.has(type) || length > maxCoverBytes || !response.body) {
+  if (response.status !== 200 || !coverTypes.has(declaredType) || length > maxCoverBytes || !response.body) {
     await response.body?.cancel();
     return response.status === 404 || response.status === 410 ? 404 : 502;
   }
   const bytes = await readCoverBytes(response.body);
-  if (!hasImageSignature(bytes, type)) return 502;
+  const type = imageType(bytes);
+  if (!type) return 502;
 
   await bucket.put(key, bytes, {
     onlyIf: new Headers({ 'If-None-Match': '*' }),

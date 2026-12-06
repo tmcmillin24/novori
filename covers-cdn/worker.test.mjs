@@ -11,6 +11,8 @@ const catalogPaths = [
   '/book_mappings/7332415/e3dcf34cb6632d5de4f946fbbd5d20558f3d69d6.jpeg',
   '/edition/30401209/56587784._SX98_.jpg',
   '/editions/1589497/2979196565308831-lf%202.jpeg',
+  '/undefined/22913/ca08a3be-28ba-4ce4-bfda-0d36385d37d3.jpg',
+  '/user/158020/62e9e1bd-3892-42e6-a0e8-a8b9955e0ae1.jpeg',
 ];
 const bytes = Uint8Array.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 255, 217]);
 const jpeg = () => new Response(bytes, { headers: { 'Content-Type': 'image/jpeg' } });
@@ -87,6 +89,15 @@ for (const coverPath of catalogPaths) {
   });
 }
 
+test('serves a verified JPEG with its actual type when Hardcover declares PNG', async t => {
+  const mislabeled = '/editions/31224575/8766716655130942.png';
+  const h = harness(t, () => new Response(bytes, { headers: { 'Content-Type': 'image/png' } }), false, mislabeled);
+  const response = await h.request(coverDeliveryUrl(`https://assets.hardcover.app${mislabeled}`));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Content-Type'), 'image/jpeg');
+  assert.equal(h.values.get(`hardcover${mislabeled}`).httpMetadata.contentType, 'image/jpeg');
+});
+
 test('stores bytes before serving and serves subsequent requests from edge or R2', async t => {
   const h = harness(t, jpeg);
   const response = await h.request(`${delivery}?tracking=unused`, { headers: { Cookie: 'ignored' } });
@@ -118,6 +129,8 @@ test('unsupported paths and methods never contact R2 or a remote origin', async 
     '/?url=https://assets.hardcover.app/edition/42/content.jpeg',
     '/hardcover/edition/42/cover.svg', '/hardcover/edition/42/%2foutside.jpg',
     '/hardcover/edition/42/cover%2foutside.jpg', '/hardcover/edition/42/cover%2520.jpg',
+    '/hardcover/user/158020/62e9e1bd-3892-42e6-a0e8-a8b9955e0ae2.jpeg',
+    '/hardcover/undefined/22913/ca08a3be-28ba-4ce4-bfda-0d36385d37d4.jpg',
     '/hardcover/assets.hardcover.app/edition/42/content.jpeg',
   ]) assert.equal((await h.request(`${COVER_CDN_ORIGIN}${invalid}`)).status, 404);
   assert.equal((await h.request(delivery, { method: 'POST' })).status, 405);
