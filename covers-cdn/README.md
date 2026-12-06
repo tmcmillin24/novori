@@ -30,7 +30,7 @@ order by c.url;
 node covers-cdn/warm-covers.mjs ~/Downloads/hardcover-covers.csv
 ```
 
-Resolve any unsupported path or failed download that corresponds to active artwork before rollout. A newly discovered cover will be downloaded and stored when first requested. Warming requests and the Worker's cold downloads use the image endpoint without making a Hardcover metadata API call.
+Resolve any unsupported path or failed download that corresponds to active artwork before rollout. If a cover is in a generic folder such as `user`, verify the image against its Novori catalog entry before adding the exact path to `reviewedCoverPaths` in `urls.cjs`. A newly discovered cover will be downloaded and stored when first requested. Warming requests and the Worker's cold downloads use the image endpoint without making a Hardcover metadata API call.
 
 ## Verify and publish
 
