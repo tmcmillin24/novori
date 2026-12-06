@@ -13,8 +13,8 @@ import {
 
 type Props = Omit<ImageProps, 'source'> & CanonicalCoverInput;
 
-// Every book image renders the catalog's original URL. Display size never
-// participates in selection, and image failures never switch artwork locally.
+// Use the catalog's selected artwork at every size. A CDN delivery failure
+// shouldn't mark the catalog's original image as bad.
 export default function BookCoverImage({
   googleBookId, hardcoverBookId, isbn, isbns, imageLinks, existingCoverUrl,
   resizeMode, onError, ...imageProps
@@ -34,13 +34,17 @@ export default function BookCoverImage({
 
   const contentFit = resizeMode === 'contain' ? 'contain' : resizeMode === 'center' ? 'none' :
     resizeMode === 'stretch' ? 'fill' : 'cover';
+  const displayUrl = moderationMediaUrl(url);
   return <ExpoImage
     {...(imageProps as any)}
-    source={url ? { uri: moderationMediaUrl(url) } : null}
+    source={displayUrl ? { uri: displayUrl } : null}
     cachePolicy="memory-disk"
     contentFit={contentFit}
     transition={0}
     recyclingKey={`${googleBookId ?? isbn ?? isbnKey}:${url ?? 'pending'}`}
-    onError={event => { reportBookCoverFailure(input, url); onError?.(event as any); }}
+    onError={event => {
+      if (displayUrl === url) reportBookCoverFailure(input, url);
+      onError?.(event as any);
+    }}
   />;
 }

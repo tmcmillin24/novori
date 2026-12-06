@@ -1,6 +1,5 @@
 import { Image } from 'expo-image';
 import { mediaImageSource } from './media-image-cache';
-import { moderationMediaUrl } from './moderation-media-url';
 import { supabase } from './supabase';
 
 export type ComposerProfile = {
@@ -17,10 +16,9 @@ type ClubComposerPreview = {
 };
 
 export async function warmComposerImage(rawUrl: string | null | undefined) {
-  const url = rawUrl && moderationMediaUrl(rawUrl);
-  if (!url) return;
-  const source = mediaImageSource(url);
-  if (source.cachePolicy === 'none') return;
+  if (!rawUrl) return;
+  const source = mediaImageSource(rawUrl);
+  if (!source.uri || source.cachePolicy === 'none') return;
   await Image.prefetch(source.uri, source.cachePolicy).catch(() => false);
 }
 
