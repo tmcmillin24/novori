@@ -2,7 +2,7 @@ const COVER_CDN_ORIGIN = 'https://covers.novori.link';
 const HARDCOVER_ASSET_ORIGIN = 'https://assets.hardcover.app';
 const HARDCOVER_COVER_PREFIX = '/hardcover';
 
-const coverPath = /^\/(?:books?|editions?|external_data)\/\d{1,20}\/(?:[a-z\d_-]{1,96}\/){0,3}[a-z\d_-]{1,128}\.(?:jpe?g|png|webp|gif|avif)$/i;
+const coverPath = /^\/(?:books?|editions?|external_data|book_mappings)\/\d{1,20}\/(?:[a-z\d_-]{1,96}\/){0,3}[a-z\d_-][a-z\d._-]{0,127}\.(?:jpe?g|png|webp|gif|avif)$/i;
 
 function hardcoverCoverPath(path) {
   return path.length <= 384 && coverPath.test(path) ? path : undefined;

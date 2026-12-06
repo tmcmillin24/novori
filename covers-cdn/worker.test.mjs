@@ -7,15 +7,19 @@ const path = '/edition/30438817/content.jpeg';
 const storedKey = `hardcover${path}`;
 const origin = `https://assets.hardcover.app${path}`;
 const delivery = `${COVER_CDN_ORIGIN}/${storedKey}`;
+const catalogPaths = [
+  '/book_mappings/7332415/e3dcf34cb6632d5de4f946fbbd5d20558f3d69d6.jpeg',
+  '/edition/30401209/56587784._SX98_.jpg',
+];
 const bytes = Uint8Array.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 255, 217]);
 const jpeg = () => new Response(bytes, { headers: { 'Content-Type': 'image/jpeg' } });
 
-function harness(t, upstream, failWrites = false) {
+function harness(t, upstream, failWrites = false, coverPath = path) {
   const values = new Map();
   const order = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     order.push('download');
-    assert.equal(url, origin);
+    assert.equal(url, `https://assets.hardcover.app${coverPath}`);
     assert.equal(options.redirect, 'manual');
     assert.equal(options.headers, undefined);
     return upstream();
@@ -36,7 +40,7 @@ function harness(t, upstream, failWrites = false) {
     async put(key, body, { httpMetadata, onlyIf }) {
       order.push('write');
       if (failWrites) throw new Error('bucket unavailable');
-      assert.equal(key, storedKey);
+      assert.equal(key, `hardcover${coverPath}`);
       assert.equal(onlyIf.get('If-None-Match'), '*');
       if (!values.has(key)) values.set(key, { body: body.slice(), httpMetadata });
     },
@@ -56,7 +60,9 @@ test('normalizes real Hardcover paths and preserves other catalog sources', () =
   assert.equal(coverDeliveryUrl(`${origin}?cache=1#cover`), delivery);
   assert.equal(coverDeliveryUrl(origin.replace('https:', '')), delivery);
   const external = '/external_data/46789420/6823e1155b2785ae31ac59ccb752c4f33b599b35.jpeg';
-  assert.equal(coverDeliveryUrl(`https://assets.hardcover.app${external}`), `${COVER_CDN_ORIGIN}/hardcover${external}`);
+  for (const source of [external, ...catalogPaths]) {
+    assert.equal(coverDeliveryUrl(`https://assets.hardcover.app${source}`), `${COVER_CDN_ORIGIN}/hardcover${source}`);
+  }
   for (const other of ['https://images.isbndb.com/cover.jpg', 'https://books.google.com/books?id=abc&jscmd=cover', 'file:///crop.jpg', delivery]) {
     assert.equal(coverDeliveryUrl(other), other);
   }
@@ -69,6 +75,16 @@ test('normalizes real Hardcover paths and preserves other catalog sources', () =
     `${origin}.svg`, 'https://assets.hardcover.app/static/cover.jpg',
   ]) assert.equal(coverDeliveryUrl(blocked), undefined, blocked);
 });
+
+for (const coverPath of catalogPaths) {
+  test(`stores ${coverPath} through its mapped CDN URL`, async t => {
+    const h = harness(t, jpeg, false, coverPath);
+    const url = coverDeliveryUrl(`https://assets.hardcover.app${coverPath}`);
+    const response = await h.request(url);
+    assert.equal(response.status, 200);
+    assert.deepEqual(h.values.get(`hardcover${coverPath}`).body, bytes);
+  });
+}
 
 test('stores bytes before serving and serves subsequent requests from edge or R2', async t => {
   const h = harness(t, jpeg);
